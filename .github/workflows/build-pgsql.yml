@@ -1,0 +1,170 @@
+name: Build PostgreSQL Binaries
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docker/Dockerfile.pgsql"
+      - "scripts/build-pgsql.sh"
+      - "scripts/verify-binaries.sh"
+      - ".github/workflows/build-pgsql.yml"
+  workflow_dispatch:
+    inputs:
+      pg_version:
+        description: "PostgreSQL source version"
+        required: false
+        default: "19.0"
+      pg_sha256:
+        description: "PostgreSQL tarball SHA-256"
+        required: false
+        default: "763a0da85d78278db309b7fdc63dc7f980b256507a97384f074a6c78dd6d926a"
+      with_pgvector:
+        description: "Bundle pgvector extension"
+        type: boolean
+        required: false
+        default: true
+      pgvector_ref:
+        description: "pgvector git tag/ref"
+        required: false
+        default: "v1.0.0"
+      pgvector_sha256:
+        description: "Optional pgvector tarball SHA-256 (leave empty to clone tag)"
+        required: false
+        default: ""
+      release_tag:
+        description: "Optional release tag override (default: pgsql-v<ver>-pgvector-<ref>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-pgsql-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build PostgreSQL (${{ matrix.fnos_arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fnos_arch: x86
+            build_arch: amd64
+            runner: ubuntu-24.04
+          - fnos_arch: arm
+            build_arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and verify relocatable PostgreSQL
+        env:
+          BUILD_ARCH: ${{ matrix.build_arch }}
+          FNOS_ARCH: ${{ matrix.fnos_arch }}
+          USE_GHA_CACHE: "1"
+          GHA_CACHE_SCOPE: pgsql-${{ matrix.fnos_arch }}
+          PG_VERSION: ${{ inputs.pg_version || '19.0' }}
+          PG_SHA256: ${{ inputs.pg_sha256 || '763a0da85d78278db309b7fdc63dc7f980b256507a97384f074a6c78dd6d926a' }}
+          WITH_PGVECTOR_INPUT: ${{ inputs.with_pgvector }}
+          PGVECTOR_REF: ${{ inputs.pgvector_ref || 'v1.0.0' }}
+          PGVECTOR_SHA256: ${{ inputs.pgvector_sha256 || '' }}
+        run: |
+          if [ "$WITH_PGVECTOR_INPUT" = "false" ]; then
+            export WITH_PGVECTOR="0"
+          else
+            export WITH_PGVECTOR="1"
+          fi
+          ./scripts/build-pgsql.sh "$BUILD_ARCH"
+          tar -C "build/pgsql-${FNOS_ARCH}" -czf "build/pgsql-${FNOS_ARCH}.tar.gz" pgsql
+          ls -lh "build/pgsql-${FNOS_ARCH}.tar.gz"
+
+      - name: Upload PostgreSQL tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pgsql-${{ matrix.fnos_arch }}
+          path: build/pgsql-${{ matrix.fnos_arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-pgsql:
+    name: Publish prebuilt PostgreSQL release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download x86 PostgreSQL tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: pgsql-x86
+          path: dist-pgsql
+
+      - name: Download arm PostgreSQL tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: pgsql-arm
+          path: dist-pgsql
+
+      - name: Compute release tag and checksums
+        id: meta
+        env:
+          PG_VERSION: ${{ inputs.pg_version || '19.0' }}
+          WITH_PGVECTOR_INPUT: ${{ inputs.with_pgvector }}
+          PGVECTOR_REF: ${{ inputs.pgvector_ref || 'v1.0.0' }}
+          RELEASE_TAG_OVERRIDE: ${{ inputs.release_tag || '' }}
+        run: |
+          if [ -n "$RELEASE_TAG_OVERRIDE" ]; then
+            tag="$RELEASE_TAG_OVERRIDE"
+          elif [ "$WITH_PGVECTOR_INPUT" = "false" ]; then
+            tag="pgsql-v${PG_VERSION}-core"
+          else
+            tag="pgsql-v${PG_VERSION}-pgvector-${PGVECTOR_REF}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+          (
+            cd dist-pgsql
+            sha256sum pgsql-x86.tar.gz pgsql-arm.tar.gz > SHA256SUMS.txt
+          )
+          x86_sha="$(awk '/pgsql-x86.tar.gz/ {print $1}' dist-pgsql/SHA256SUMS.txt)"
+          arm_sha="$(awk '/pgsql-arm.tar.gz/ {print $1}' dist-pgsql/SHA256SUMS.txt)"
+          {
+            echo "### Prebuilt PostgreSQL Release: \`${tag}\`"
+            echo ""
+            echo "| Artifact | SHA-256 |"
+            echo "| --- | --- |"
+            echo "| \`pgsql-x86.tar.gz\` | \`${x86_sha}\` |"
+            echo "| \`pgsql-arm.tar.gz\` | \`${arm_sha}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          cat dist-pgsql/SHA256SUMS.txt
+          {
+            echo "body<<EOF"
+            echo "Prebuilt relocatable PostgreSQL binaries for fnOS (\`debian:bookworm\` / \`glibc 2.36\`)."
+            echo ""
+            echo "- \`pgsql-x86.tar.gz\`: \`${x86_sha}\`"
+            echo "- \`pgsql-arm.tar.gz\`: \`${arm_sha}\`"
+            echo ""
+            echo "Used by \`.github/workflows/build-release.yml\` (tag: \`${tag}\`)."
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish prebuilt binaries GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Prebuilt ${{ steps.meta.outputs.tag }}
+          make_latest: false
+          body: ${{ steps.meta.outputs.body }}
+          files: |
+            dist-pgsql/pgsql-x86.tar.gz
+            dist-pgsql/pgsql-arm.tar.gz
+            dist-pgsql/SHA256SUMS.txt

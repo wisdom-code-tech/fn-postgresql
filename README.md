@@ -76,12 +76,13 @@ CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 
 ## GitHub Actions
 
-仓库已配置两条工作流：
+仓库已配置三条解耦的工作流：
 
 - **`.github/workflows/ci.yml`**：在 `main` 分支 push 与 PR 时自动校验 `manifest`、JSON、PNG 图标、`cmd/*`（`sh`/`dash`）、`scripts/*.sh`、`shellcheck` 以及全部单元/生命周期模拟测试。
-- **`.github/workflows/build-release.yml`**：推送 `v*` 标签或手动触发（`workflow_dispatch`）时，在原生 `ubuntu-24.04`（`amd64`）和 `ubuntu-24.04-arm`（`arm64`）Runner 上并行编译并验证 PostgreSQL 19，打包生成 `x86` 与 `arm` 两个 `.fpk` 文件及 `SHA256SUMS.txt`；标签触发时自动发布 GitHub Release。
+- **`.github/workflows/build-pgsql.yml`**：仅在 `docker/Dockerfile.pgsql`、`scripts/build-pgsql.sh`、`scripts/verify-binaries.sh`、该 workflow 变动或手动触发时运行；在原生 `ubuntu-24.04`（`amd64`）与 `ubuntu-24.04-arm`（`arm64`）Runner 上编译并校验 PostgreSQL 19，并将 `pgsql-x86.tar.gz`、`pgsql-arm.tar.gz` 和 `SHA256SUMS.txt` 发布到专属预编译 Release（如 `pgsql-v19.0-pgvector-v1.0.0`，`make_latest: false` 不覆盖正式版 Latest）。
+- **`.github/workflows/build-release.yml`**：推送 `v*` 标签或手动触发时，直接从对应 `pgsql-*` 预编译 Release 下载二进制并校验 SHA-256（支持同时固定 `DEFAULT_PGSQL_X86_SHA256` / `DEFAULT_PGSQL_ARM_SHA256`），秒级打包生成 `x86` 与 `arm` 两个 `.fpk` 文件及 `SHA256SUMS.txt`；标签触发时自动发布 GitHub Release。
 
-如需 CI 生成正式签名包，在仓库 **Settings -> Secrets and variables -> Actions** 中配置以下 Secrets（私钥绝不入库）：
+如需 CI 生成正式签名包，在仓库 **Settings -> Secrets and variables -> Actions -> Repository secrets** 中配置：
 
 - `FNPACK_DEVELOPER_KEY`：开发者私钥 PEM 内容
 - `FNPACK_DEVELOPER_CRT`：开发者证书 PEM 内容

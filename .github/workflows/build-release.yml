@@ -6,25 +6,16 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      pg_version:
-        description: "PostgreSQL source version"
+      pgsql_tag:
+        description: "Prebuilt PostgreSQL release tag (leave empty for default)"
         required: false
-        default: "19.0"
-      pg_sha256:
-        description: "PostgreSQL tarball SHA-256"
+        default: ""
+      pgsql_x86_sha256:
+        description: "Optional pinned SHA-256 for pgsql-x86.tar.gz"
         required: false
-        default: "763a0da85d78278db309b7fdc63dc7f980b256507a97384f074a6c78dd6d926a"
-      with_pgvector:
-        description: "Bundle pgvector extension"
-        type: boolean
-        required: false
-        default: true
-      pgvector_ref:
-        description: "pgvector git tag/ref"
-        required: false
-        default: "v1.0.0"
-      pgvector_sha256:
-        description: "Optional pgvector tarball SHA-256 (leave empty to clone tag)"
+        default: ""
+      pgsql_arm_sha256:
+        description: "Optional pinned SHA-256 for pgsql-arm.tar.gz"
         required: false
         default: ""
       require_signed:
@@ -41,84 +32,58 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  DEFAULT_PGSQL_TAG: "pgsql-v19.0-pgvector-v1.0.0"
+  DEFAULT_PGSQL_X86_SHA256: ""
+  DEFAULT_PGSQL_ARM_SHA256: ""
   FNPACK_VERSION: "1.3.4"
   FNPACK_URL: "https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64"
 
 jobs:
-  build-pgsql:
-    name: Build PostgreSQL (${{ matrix.fnos_arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - fnos_arch: x86
-            build_arch: amd64
-            runner: ubuntu-24.04
-          - fnos_arch: arm
-            build_arch: arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build and verify relocatable PostgreSQL
-        env:
-          BUILD_ARCH: ${{ matrix.build_arch }}
-          FNOS_ARCH: ${{ matrix.fnos_arch }}
-          USE_GHA_CACHE: "1"
-          GHA_CACHE_SCOPE: pgsql-${{ matrix.fnos_arch }}
-          PG_VERSION: ${{ inputs.pg_version || '19.0' }}
-          PG_SHA256: ${{ inputs.pg_sha256 || '763a0da85d78278db309b7fdc63dc7f980b256507a97384f074a6c78dd6d926a' }}
-          WITH_PGVECTOR_INPUT: ${{ inputs.with_pgvector }}
-          PGVECTOR_REF: ${{ inputs.pgvector_ref || 'v1.0.0' }}
-          PGVECTOR_SHA256: ${{ inputs.pgvector_sha256 || '' }}
-        run: |
-          if [ "$WITH_PGVECTOR_INPUT" = "false" ]; then
-            export WITH_PGVECTOR="0"
-          else
-            export WITH_PGVECTOR="1"
-          fi
-          ./scripts/build-pgsql.sh "$BUILD_ARCH"
-          tar -C "build/pgsql-${FNOS_ARCH}" -czf "build/pgsql-${FNOS_ARCH}.tar.gz" pgsql
-          ls -lh "build/pgsql-${FNOS_ARCH}.tar.gz"
-
-      - name: Upload PostgreSQL tarball artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: pgsql-${{ matrix.fnos_arch }}
-          path: build/pgsql-${{ matrix.fnos_arch }}.tar.gz
-          if-no-files-found: error
-          retention-days: 7
-
   package-fpk:
     name: Package .fpk (x86 & arm)
-    needs: build-pgsql
     runs-on: ubuntu-24.04
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
+      pgsql_tag: ${{ steps.fetch-pgsql.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download x86 PostgreSQL tarball
-        uses: actions/download-artifact@v4
-        with:
-          name: pgsql-x86
-          path: build/downloads
-
-      - name: Download arm PostgreSQL tarball
-        uses: actions/download-artifact@v4
-        with:
-          name: pgsql-arm
-          path: build/downloads
-
-      - name: Extract PostgreSQL payloads (preserving permissions and symlinks)
+      - name: Download and verify prebuilt PostgreSQL binaries
+        id: fetch-pgsql
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PGSQL_TAG_INPUT: ${{ inputs.pgsql_tag || '' }}
+          PIN_X86_SHA: ${{ inputs.pgsql_x86_sha256 || '' }}
+          PIN_ARM_SHA: ${{ inputs.pgsql_arm_sha256 || '' }}
         run: |
-          mkdir -p build/pgsql-x86 build/pgsql-arm
+          tag="${PGSQL_TAG_INPUT:-$DEFAULT_PGSQL_TAG}"
+          pin_x86="${PIN_X86_SHA:-$DEFAULT_PGSQL_X86_SHA256}"
+          pin_arm="${PIN_ARM_SHA:-$DEFAULT_PGSQL_ARM_SHA256}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p build/downloads build/pgsql-x86 build/pgsql-arm
+          if ! gh release download "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern "pgsql-x86.tar.gz" \
+              --pattern "pgsql-arm.tar.gz" \
+              --pattern "SHA256SUMS.txt" \
+              --dir build/downloads; then
+            echo "::error::Prebuilt PostgreSQL release '${tag}' not found. Run the 'Build PostgreSQL Binaries' workflow first."
+            exit 1
+          fi
+
+          (
+            cd build/downloads
+            sha256sum -c SHA256SUMS.txt
+            if [ -n "$pin_x86" ]; then
+              echo "${pin_x86}  pgsql-x86.tar.gz" | sha256sum -c -
+            fi
+            if [ -n "$pin_arm" ]; then
+              echo "${pin_arm}  pgsql-arm.tar.gz" | sha256sum -c -
+            fi
+          )
+
           tar -xzf build/downloads/pgsql-x86.tar.gz -C build/pgsql-x86
           tar -xzf build/downloads/pgsql-arm.tar.gz -C build/pgsql-arm
 
@@ -204,8 +169,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          make_latest: true
           body: |
-            Signed: `${{ needs.package-fpk.outputs.signed }}`
+            - Prebuilt PostgreSQL binaries: `${{ needs.package-fpk.outputs.pgsql_tag }}`
+            - Signed: `${{ needs.package-fpk.outputs.signed }}`
 
             > 若 `Signed: false`，本包为 `--nosign` 未签名调试包，仅限本地测试，不可提交 fnOS 应用中心上架。
           files: |
