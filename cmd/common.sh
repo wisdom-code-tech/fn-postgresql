@@ -96,7 +96,8 @@ validate_port() {
     VAL="$1" awk '
         BEGIN {
             p = ENVIRON["VAL"]
-            if (p !~ /^[0-9]{4,5}$/) exit 1
+            if (p !~ /^[0-9]+$/) exit 1
+            if (length(p) < 4 || length(p) > 5) exit 1
             if (substr(p, 1, 1) == "0") exit 1
             n = p + 0
             if (n < 1024 || n > 65535) exit 1
@@ -152,20 +153,20 @@ validate_identifier() {
     VAL="$1" awk '
         BEGIN {
             id = ENVIRON["VAL"]
-            if (id !~ /^[a-z_][a-z0-9_]{0,62}$/) exit 1
+            if (length(id) < 1 || length(id) > 63) exit 1
+            if (id !~ /^[a-z_][a-z0-9_]*$/) exit 1
         }
     '
 }
 
 validate_password() {
-    VAL="$1" awk '
+    LC_ALL=C VAL="$1" awk '
         BEGIN {
             pw = ENVIRON["VAL"]
             len = length(pw)
             if (len < 8 || len > 256) exit 1
             if (index(pw, "\n") > 0 || index(pw, "\r") > 0) exit 1
-            # Reject ASCII control characters (0x01-0x1F, 0x7F)
-            if (pw ~ /[\001-\037\177]/) exit 1
+            if (pw ~ /[[:cntrl:]]/) exit 1
         }
     '
 }

@@ -23,10 +23,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install dash and shellcheck
+      - name: Install dash, mawk, and shellcheck
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dash shellcheck
+          sudo apt-get install -y --no-install-recommends dash mawk shellcheck
 
       - name: Check executable permissions and shell syntax
         run: |
@@ -116,6 +116,9 @@ jobs:
           export TRIM_PKGVAR="$TMP/var"
           export TRIM_PKGTMP="$TMP/tmp"
           export TRIM_TEMP_LOGFILE="$TMP/tmp/err.log"
+          mkdir -p "$TMP/bin"
+          ln -sf "$(command -v mawk)" "$TMP/bin/awk"
+          export PATH="$TMP/bin:$PATH"
 
           dash -eu -c '
             . ./cmd/common.sh
@@ -124,6 +127,7 @@ jobs:
 
             assert_ok validate_port 1024
             assert_ok validate_port 5432
+            assert_ok validate_port 15432
             assert_ok validate_port 65535
             assert_fail validate_port 80
             assert_fail validate_port 65536
@@ -146,8 +150,10 @@ jobs:
             assert_fail validate_identifier "app-user"
 
             assert_ok validate_password "Strong!Pass:123\\'\''"
+            assert_ok validate_password "01237890"
             assert_fail validate_password "short7"
             assert_fail validate_password "$(printf "GoodPass1\nLine2")"
+            assert_fail validate_password "$(printf "GoodPass1\tTab")"
 
             [ "$(escape_sql_literal "a'\''b\\c\$\$d")" = "a'\'''\''b\\c\$\$d" ]
             [ "$(escape_pgpass_field "p:a\\s:s")" = "p\\:a\\\\s\\:s" ]
