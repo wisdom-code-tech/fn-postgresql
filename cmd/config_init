@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "${SCRIPT_DIR}/common.sh"
+
+HOST="${wizard_host:-}"
+PORT="${wizard_port:-}"
+
+[ -n "$HOST" ] || die "监听地址不能为空。"
+[ -n "$PORT" ] || die "服务端口不能为空。"
+
+validate_host "$HOST" || die "监听地址无效：仅允许 IPv4、IPv6、主机名、* 或英文逗号分隔列表，不得包含空格、引号或换行。"
+validate_port "$PORT" || die "服务端口无效：请输入 1024-65535 之间的整数。"
+
+OLD_PORT="$(read_fnos_conf_value "port" "5432")"
+if [ "$PORT" != "$OLD_PORT" ]; then
+    if ! check_port_available "$PORT"; then
+        die "新端口 ${PORT} 已被其他服务占用，原配置未变更。"
+    fi
+fi
+
+exit 0

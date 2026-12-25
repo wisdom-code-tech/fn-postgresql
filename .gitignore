@@ -1,0 +1,21 @@
+# Built binaries and staging artifacts
+app/pgsql/
+dist/
+build/
+*.fpk
+*.tar.gz
+*.sha256
+
+# Local secrets and test configs
+config.env
+*.env
+!*.env.example
+developer.key
+developer.crt
+*.pem
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

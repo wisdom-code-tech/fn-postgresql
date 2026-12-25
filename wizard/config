@@ -1,0 +1,45 @@
+[
+  {
+    "stepTitle": "网络配置变更",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "修改监听地址或端口会重启 PostgreSQL 服务以生效。填写 0.0.0.0 或 * 将暴露到局域网及潜在公网，请确保所有账号使用强密码并配置防火墙。认证方式固定为 scram-sha-256。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_host",
+        "label": "监听地址 (listen_addresses)",
+        "initValue": "127.0.0.1",
+        "placeholder": "例如 127.0.0.1、0.0.0.0 或 127.0.0.1,192.168.1.10",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入监听地址"
+          },
+          {
+            "pattern": "^[a-zA-Z0-9.:,*-]+$",
+            "message": "仅允许 IPv4、IPv6、主机名、* 或英文逗号分隔列表，不得包含空格或引号"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_port",
+        "label": "服务端口 (port)",
+        "initValue": "5432",
+        "placeholder": "1024-65535，默认 5432",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入服务端口"
+          },
+          {
+            "pattern": "^[0-9]{4,5}$",
+            "message": "请输入 1024-65535 之间的纯数字端口"
+          }
+        ]
+      }
+    ]
+  }
+]

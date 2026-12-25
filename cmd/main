@@ -1,0 +1,132 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "${SCRIPT_DIR}/common.sh"
+
+start_pg() {
+    ensure_runtime_dirs
+    check_pg_major_compat
+
+    [ -x "$PG_CTL" ] || die "PostgreSQL binaries not found at ${PG_BIN}."
+    [ -f "${PGDATA}/PG_VERSION" ] || die "PostgreSQL cluster is not initialized at ${PGDATA}."
+    [ -f "$CONF_FILE" ] || die "Configuration file not found: ${CONF_FILE}."
+    [ -f "$FNOS_CONF_FILE" ] || die "Managed configuration file not found: ${FNOS_CONF_FILE}."
+
+    PORT="$(read_fnos_conf_value "port" "5432")"
+    validate_port "$PORT" || die "Invalid port in ${FNOS_CONF_FILE}: ${PORT}"
+
+    HOST="$(read_fnos_conf_value "listen_addresses" "127.0.0.1")"
+    validate_host "$HOST" || die "Invalid listen_addresses in ${FNOS_CONF_FILE}."
+
+    if is_pg_ready "$PORT"; then
+        log_msg "PostgreSQL is already running on port ${PORT}."
+        return 0
+    fi
+
+    if is_pg_process_running; then
+        log_msg "PostgreSQL process is running; waiting for readiness..."
+    else
+        clean_stale_pid
+        if ! check_port_available "$PORT"; then
+            die "Port ${PORT} is already in use by another process."
+        fi
+        rotate_startup_log
+        if ! "$PG_CTL" -D "$PGDATA" -l "$STARTUP_LOG" -o "-c config_file=${CONF_FILE}" -w -t 60 start >/dev/null 2>&1; then
+            _tail=""
+            if [ -f "$STARTUP_LOG" ]; then
+                _tail="$(tail -n 10 "$STARTUP_LOG" 2>/dev/null | tr '\n' ' ')"
+            fi
+            die "Failed to start PostgreSQL on port ${PORT}. Check ${STARTUP_LOG} and ${LOG_DIR}. ${_tail}"
+        fi
+    fi
+
+    _attempt=0
+    while [ "$_attempt" -lt 30 ]; do
+        if is_pg_ready "$PORT"; then
+            log_msg "PostgreSQL started and ready (host=${HOST}, port=${PORT})."
+            return 0
+        fi
+        _attempt=$((_attempt + 1))
+        sleep 1
+    done
+
+    die "PostgreSQL process started but did not become ready on port ${PORT} within 30s. Check logs in ${LOG_DIR}."
+}
+
+stop_pg() {
+    if [ ! -f "${PGDATA}/postmaster.pid" ]; then
+        return 0
+    fi
+
+    if ! is_pg_process_running; then
+        clean_stale_pid
+        return 0
+    fi
+
+    if "$PG_CTL" -D "$PGDATA" -m fast -w -t 30 stop >/dev/null 2>&1; then
+        clean_stale_pid
+        log_msg "PostgreSQL stopped cleanly."
+        return 0
+    fi
+
+    log_msg "Fast stop timed out; attempting immediate stop..."
+    if "$PG_CTL" -D "$PGDATA" -m immediate -w -t 15 stop >/dev/null 2>&1; then
+        clean_stale_pid
+        log_msg "PostgreSQL stopped (immediate)."
+        return 0
+    fi
+
+    if ! is_pg_process_running; then
+        clean_stale_pid
+        return 0
+    fi
+
+    die "Failed to stop PostgreSQL cleanly."
+}
+
+status_pg() {
+    if [ ! -f "${PGDATA}/PG_VERSION" ]; then
+        return 3
+    fi
+    PORT="$(read_fnos_conf_value "port" "5432")"
+    if ! validate_port "$PORT"; then
+        return 3
+    fi
+    if is_pg_ready "$PORT"; then
+        return 0
+    fi
+    return 3
+}
+
+run_locked() {
+    _action="$1"
+    if command -v flock >/dev/null 2>&1; then
+        mkdir -p "$TRIM_PKGTMP" 2>/dev/null || true
+        if [ -d "$TRIM_PKGTMP" ]; then
+            exec 9>"$LOCK_FILE"
+            flock -w 60 9 || die "Timed out waiting for lifecycle lock."
+        fi
+    fi
+    case "$_action" in
+        start) start_pg ;;
+        stop) stop_pg ;;
+        *) exit 1 ;;
+    esac
+}
+
+case "${1:-}" in
+    start)
+        run_locked start
+        ;;
+    stop)
+        run_locked stop
+        ;;
+    status)
+        status_pg
+        ;;
+    *)
+        log_msg "Usage: $0 {start|stop|status}"
+        exit 1
+        ;;
+esac

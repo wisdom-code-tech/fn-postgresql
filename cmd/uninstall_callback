@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "${SCRIPT_DIR}/common.sh"
+
+ensure_safe_dir_var "$TRIM_PKGVAR" "TRIM_PKGVAR"
+ensure_safe_dir_var "$TRIM_PKGETC" "TRIM_PKGETC"
+
+KEEP_DATA="${wizard_keep_data:-true}"
+
+# Default strictly to preserving data unless user explicitly chose false/0/no.
+case "$KEEP_DATA" in
+    false|FALSE|False|0|no|NO|off|OFF)
+        log_msg "User selected full removal; deleting app-owned PostgreSQL data and configs."
+        rm -rf "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/logs" "${TRIM_PKGVAR}/run"
+        rm -f "${TRIM_PKGETC}/postgresql.conf" \
+              "${TRIM_PKGETC}/pg_hba.conf" \
+              "${TRIM_PKGETC}/pg_ident.conf" \
+              "${TRIM_PKGETC}/conf.d/99-fnos.conf"
+        rmdir "${TRIM_PKGETC}/conf.d" 2>/dev/null || true
+        ;;
+    *)
+        log_msg "Preserving PostgreSQL data and configuration under ${TRIM_PKGVAR} and ${TRIM_PKGETC}."
+        ;;
+esac
+
+exit 0

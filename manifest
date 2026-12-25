@@ -1,0 +1,13 @@
+appname=fn-postgresql
+version=19.0.0
+display_name=PostgreSQL
+desc=Native PostgreSQL 19 database service for fnOS (no Docker required), with configurable host/port, optional app user provisioning, and preinstalled contrib and pgvector extensions.
+source=thirdparty
+platform=x86
+maintainer=
+maintainer_url=
+os_min_version=1.2.1200
+ctl_stop=true
+checkport=true
+service_port=${wizard_port}
+changelog=Initial release of native PostgreSQL 19.0 for fnOS without Docker.

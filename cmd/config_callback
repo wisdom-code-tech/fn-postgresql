@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "${SCRIPT_DIR}/common.sh"
+
+HOST="${wizard_host:-}"
+PORT="${wizard_port:-}"
+
+validate_host "$HOST" || die "监听地址无效，已保留原配置。"
+validate_port "$PORT" || die "服务端口无效（1024-65535），已保留原配置。"
+
+ensure_runtime_dirs
+
+BACKUP_FILE=""
+cleanup() {
+    if [ -n "$BACKUP_FILE" ]; then
+        rm -f "$BACKUP_FILE"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+OLD_PORT="$(read_fnos_conf_value "port" "5432")"
+OLD_HOST="$(read_fnos_conf_value "listen_addresses" "127.0.0.1")"
+
+if [ "$HOST" = "$OLD_HOST" ] && [ "$PORT" = "$OLD_PORT" ]; then
+    log_msg "Host and port unchanged (${HOST}:${PORT})."
+    exit 0
+fi
+
+WAS_RUNNING=0
+if is_pg_process_running; then
+    WAS_RUNNING=1
+fi
+
+if [ "$PORT" != "$OLD_PORT" ] && ! check_port_available "$PORT"; then
+    die "新端口 ${PORT} 已被其他服务占用，已保留原配置 (${OLD_HOST}:${OLD_PORT})。"
+fi
+
+if [ -f "$FNOS_CONF_FILE" ]; then
+    (
+        umask 077
+        BACKUP_FILE="$(mktemp "${TRIM_PKGTMP}/99-fnos.bak.XXXXXX")"
+        cp -p "$FNOS_CONF_FILE" "$BACKUP_FILE"
+        printf '%s' "$BACKUP_FILE" > "${TRIM_PKGTMP}/.bakpath.$$"
+    )
+    BACKUP_FILE="$(cat "${TRIM_PKGTMP}/.bakpath.$$")"
+    rm -f "${TRIM_PKGTMP}/.bakpath.$$"
+    chmod 600 "$BACKUP_FILE"
+fi
+
+write_fnos_conf_atomic "$HOST" "$PORT"
+
+if [ "$WAS_RUNNING" -eq 1 ]; then
+    "${SCRIPT_DIR}/main" stop || true
+    if ! "${SCRIPT_DIR}/main" start; then
+        log_error "应用新配置 (${HOST}:${PORT}) 启动失败，正在回滚至原配置 (${OLD_HOST}:${OLD_PORT})..."
+        if [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ]; then
+            mv -f "$BACKUP_FILE" "$FNOS_CONF_FILE"
+            BACKUP_FILE=""
+            chmod 600 "$FNOS_CONF_FILE"
+            "${SCRIPT_DIR}/main" start || log_error "回滚后启动原配置失败，请检查 ${LOG_DIR}。"
+        fi
+        die "新配置 (${HOST}:${PORT}) 无法启动 PostgreSQL，已自动回滚到原配置 (${OLD_HOST}:${OLD_PORT})。"
+    fi
+fi
+
+log_msg "Configuration updated to host=${HOST}, port=${PORT}."
+exit 0

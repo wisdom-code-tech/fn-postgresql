@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "${SCRIPT_DIR}/common.sh"
+
+HOST="${wizard_host:-127.0.0.1}"
+PORT="${wizard_port:-5432}"
+SUPERUSER="${wizard_superuser:-postgres}"
+SUPERPASS="${wizard_password:-}"
+CREATE_USER_RAW="${wizard_create_user:-false}"
+NEW_USER="${wizard_new_user:-}"
+NEW_PASS="${wizard_new_password:-}"
+NEW_DB="${wizard_new_db:-}"
+
+validate_host "$HOST" || die "监听地址无效：仅允许 IPv4、IPv6、主机名、* 或英文逗号分隔列表，不得包含空格、引号或换行。"
+validate_port "$PORT" || die "服务端口无效：请输入 1024-65535 之间的整数。"
+validate_identifier "$SUPERUSER" || die "超级用户名无效：仅允许小写字母、数字和下划线，且以字母或下划线开头（最长 63 字符）。"
+
+if [ ! -f "${PGDATA}/PG_VERSION" ]; then
+    [ -n "$SUPERPASS" ] || die "超级用户密码不能为空。"
+    validate_password "$SUPERPASS" || die "超级用户密码无效：长度需在 8-256 字符之间，且不得包含换行或控制字符。"
+
+    if is_truthy "$CREATE_USER_RAW"; then
+        [ -n "$NEW_USER" ] || die "已开启创建新账号，请填写新账号用户名。"
+        validate_identifier "$NEW_USER" || die "新账号用户名无效：仅允许小写字母、数字和下划线，且以字母或下划线开头（最长 63 字符）。"
+        if [ "$NEW_USER" = "$SUPERUSER" ]; then
+            die "新账号用户名不能与超级用户名相同。"
+        fi
+        [ -n "$NEW_PASS" ] || die "已开启创建新账号，请填写新账号密码。"
+        validate_password "$NEW_PASS" || die "新账号密码无效：长度需在 8-256 字符之间，且不得包含换行或控制字符。"
+        if [ -n "$NEW_DB" ]; then
+            validate_identifier "$NEW_DB" || die "默认数据库名无效：仅允许小写字母、数字和下划线，且以字母或下划线开头（最长 63 字符）。"
+        fi
+    else
+        _rc=$?
+        if [ "$_rc" -eq 2 ]; then
+            die "wizard_create_user 参数无效。"
+        fi
+    fi
+fi
+
+# Reject installing over an incompatible existing major version cluster
+check_pg_major_compat
+
+if ! check_port_available "$PORT"; then
+    die "端口 ${PORT} 已被其他服务占用，请更换端口后重试。"
+fi
+
+unset SUPERPASS NEW_PASS wizard_password wizard_new_password
+exit 0

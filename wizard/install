@@ -1,0 +1,129 @@
+[
+  {
+    "stepTitle": "网络与服务配置",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "默认仅监听本机 127.0.0.1；若填写 0.0.0.0 或 *，数据库端口将对局域网及潜在公网开放，请确保使用强密码并配合防火墙。认证方式固定为 scram-sha-256，不启用远程 trust。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_host",
+        "label": "监听地址 (listen_addresses)",
+        "initValue": "127.0.0.1",
+        "placeholder": "例如 127.0.0.1、0.0.0.0 或 127.0.0.1,192.168.1.10",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入监听地址"
+          },
+          {
+            "pattern": "^[a-zA-Z0-9.:,*-]+$",
+            "message": "仅允许 IPv4、IPv6、主机名、* 或英文逗号分隔列表，不得包含空格或引号"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_port",
+        "label": "服务端口 (port)",
+        "initValue": "5432",
+        "placeholder": "1024-65535，默认 5432",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入服务端口"
+          },
+          {
+            "pattern": "^[0-9]{4,5}$",
+            "message": "请输入 1024-65535 之间的纯数字端口"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "stepTitle": "账号与数据库初始化",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "仅在首次初始化数据目录时生效。密码不会写入日志或以命令行参数传递。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_superuser",
+        "label": "超级用户名",
+        "initValue": "postgres",
+        "placeholder": "小写字母或下划线开头，默认 postgres",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入超级用户名"
+          },
+          {
+            "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+            "message": "仅允许小写字母、数字和下划线，且以字母或下划线开头（最长 63 字符）"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_password",
+        "label": "超级用户密码",
+        "placeholder": "至少 8 位字符，不包含换行符",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入超级用户密码"
+          },
+          {
+            "min": 8,
+            "message": "密码长度至少为 8 位"
+          }
+        ]
+      },
+      {
+        "type": "switch",
+        "field": "wizard_create_user",
+        "label": "同时创建普通业务账号",
+        "initValue": "false"
+      },
+      {
+        "type": "text",
+        "field": "wizard_new_user",
+        "label": "新账号用户名（开启上方开关时必填）",
+        "initValue": "",
+        "placeholder": "例如 app_user（不得与超级用户同名）",
+        "rules": [
+          {
+            "pattern": "^$|^[a-z_][a-z0-9_]{0,62}$",
+            "message": "仅允许小写字母、数字和下划线，且以字母或下划线开头（最长 63 字符）"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_new_password",
+        "label": "新账号密码（开启上方开关时必填）",
+        "placeholder": "至少 8 位字符，不包含换行符"
+      },
+      {
+        "type": "text",
+        "field": "wizard_new_db",
+        "label": "新账号默认数据库名（可选，留空则与新账号同名）",
+        "initValue": "",
+        "placeholder": "例如 app_db",
+        "rules": [
+          {
+            "pattern": "^$|^[a-z_][a-z0-9_]{0,62}$",
+            "message": "仅允许小写字母、数字和下划线，且以字母或下划线开头（最长 63 字符）"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "新账号为普通登录角色（NOSUPERUSER、NOCREATEDB、NOCREATEROLE），并会同时创建归属该账号的专属数据库。建议日常业务使用此账号而非超级用户。"
+      }
+    ]
+  }
+]

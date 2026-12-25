@@ -1,0 +1,229 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "${SCRIPT_DIR}/common.sh"
+
+HOST="${wizard_host:-127.0.0.1}"
+PORT="${wizard_port:-5432}"
+SUPERUSER="${wizard_superuser:-postgres}"
+SUPERPASS="${wizard_password:-}"
+CREATE_USER_RAW="${wizard_create_user:-false}"
+NEW_USER="${wizard_new_user:-}"
+NEW_PASS="${wizard_new_password:-}"
+NEW_DB="${wizard_new_db:-}"
+
+PWFILE=""
+PGPASSFILE_TMP=""
+SQLFILE=""
+TEMP_PG_STARTED=0
+
+cleanup() {
+    if [ "$TEMP_PG_STARTED" -eq 1 ] && [ -x "$PG_CTL" ] && [ -f "${PGDATA}/postmaster.pid" ]; then
+        "$PG_CTL" -D "$PGDATA" -m fast -w -t 30 stop >/dev/null 2>&1 || true
+        TEMP_PG_STARTED=0
+    fi
+    [ -n "$PWFILE" ] && rm -f "$PWFILE" || true
+    [ -n "$PGPASSFILE_TMP" ] && rm -f "$PGPASSFILE_TMP" || true
+    [ -n "$SQLFILE" ] && rm -f "$SQLFILE" || true
+    unset SUPERPASS NEW_PASS wizard_password wizard_new_password
+}
+trap cleanup EXIT INT TERM
+
+ensure_runtime_dirs
+validate_host "$HOST" || die "监听地址无效。"
+validate_port "$PORT" || die "服务端口无效：请输入 1024-65535 之间的整数。"
+validate_identifier "$SUPERUSER" || die "超级用户名无效。"
+check_pg_major_compat
+
+[ -x "$INITDB" ] || die "PostgreSQL initdb not found at ${INITDB}."
+[ -x "$PG_CTL" ] || die "PostgreSQL pg_ctl not found at ${PG_CTL}."
+[ -x "$PSQL" ] || die "PostgreSQL psql not found at ${PSQL}."
+
+TZ_VALUE="$(resolve_timezone)"
+
+# If data cluster already exists (e.g., reinstall over kept data), preserve it safely.
+if [ -f "${PGDATA}/PG_VERSION" ]; then
+    log_msg "Existing PostgreSQL ${PG_MAJOR} cluster detected at ${PGDATA}; preserving data."
+    if [ ! -f "$CONF_FILE" ]; then
+        R_DATA_DIR="$PGDATA" R_HBA_FILE="$HBA_FILE" R_IDENT_FILE="$IDENT_FILE" \
+        R_LOG_DIR="$LOG_DIR" R_RUN_DIR="$RUN_DIR" R_TIMEZONE="$TZ_VALUE" \
+        R_HOST="" R_PORT="" \
+        render_template_atomic "${TMPL_DIR}/postgresql.conf.tmpl" "$CONF_FILE"
+    fi
+    if [ ! -f "$HBA_FILE" ]; then
+        R_DATA_DIR="" R_HBA_FILE="" R_IDENT_FILE="" R_LOG_DIR="" R_RUN_DIR="" \
+        R_TIMEZONE="" R_HOST="" R_PORT="" \
+        render_template_atomic "${TMPL_DIR}/pg_hba.conf.tmpl" "$HBA_FILE"
+    fi
+    if [ ! -f "$IDENT_FILE" ]; then
+        (umask 077 && : > "$IDENT_FILE")
+    fi
+    write_fnos_conf_atomic "$HOST" "$PORT"
+    exit 0
+fi
+
+[ -n "$SUPERPASS" ] || die "超级用户密码不能为空。"
+validate_password "$SUPERPASS" || die "超级用户密码不符合要求（8-256 字符，禁止换行及控制字符）。"
+
+DO_CREATE_USER=0
+if is_truthy "$CREATE_USER_RAW"; then
+    DO_CREATE_USER=1
+    [ -n "$NEW_USER" ] || die "已开启创建新账号，但新账号用户名为空。"
+    validate_identifier "$NEW_USER" || die "新账号用户名无效。"
+    [ "$NEW_USER" != "$SUPERUSER" ] || die "新账号用户名不能与超级用户名相同。"
+    [ -n "$NEW_PASS" ] || die "已开启创建新账号，但新账号密码为空。"
+    validate_password "$NEW_PASS" || die "新账号密码不符合要求（8-256 字符，禁止换行及控制字符）。"
+    if [ -z "$NEW_DB" ]; then
+        NEW_DB="$NEW_USER"
+    fi
+    validate_identifier "$NEW_DB" || die "默认数据库名无效。"
+else
+    _rc=$?
+    [ "$_rc" -eq 1 ] || die "wizard_create_user 参数无效。"
+fi
+
+# Create 0600 password file for initdb --pwfile
+(
+    umask 077
+    PWFILE="$(mktemp "${TRIM_PKGTMP}/pgpw.XXXXXX")"
+    printf '%s\n' "$SUPERPASS" > "$PWFILE"
+    printf '%s' "$PWFILE" > "${TRIM_PKGTMP}/.pwpath.$$"
+)
+PWFILE="$(cat "${TRIM_PKGTMP}/.pwpath.$$")"
+rm -f "${TRIM_PKGTMP}/.pwpath.$$"
+chmod 600 "$PWFILE"
+
+mkdir -p "$PGDATA"
+chmod 700 "$PGDATA"
+
+if ! "$INITDB" \
+    -D "$PGDATA" \
+    -U "$SUPERUSER" \
+    --pwfile="$PWFILE" \
+    --encoding=UTF8 \
+    --locale-provider=builtin \
+    --builtin-locale=C.UTF-8 \
+    --auth-local=scram-sha-256 \
+    --auth-host=scram-sha-256 >/dev/null 2>"${LOG_DIR}/initdb.log"; then
+    die "PostgreSQL 初始化失败，请检查 ${LOG_DIR}/initdb.log。"
+fi
+chmod 600 "${LOG_DIR}/initdb.log" 2>/dev/null || true
+
+# Remove superuser pwfile immediately after initdb completes
+rm -f "$PWFILE"
+PWFILE=""
+
+# Render configuration files atomically into TRIM_PKGETC
+R_DATA_DIR="$PGDATA" R_HBA_FILE="$HBA_FILE" R_IDENT_FILE="$IDENT_FILE" \
+R_LOG_DIR="$LOG_DIR" R_RUN_DIR="$RUN_DIR" R_TIMEZONE="$TZ_VALUE" \
+R_HOST="" R_PORT="" \
+render_template_atomic "${TMPL_DIR}/postgresql.conf.tmpl" "$CONF_FILE"
+
+R_DATA_DIR="" R_HBA_FILE="" R_IDENT_FILE="" R_LOG_DIR="" R_RUN_DIR="" \
+R_TIMEZONE="" R_HOST="" R_PORT="" \
+render_template_atomic "${TMPL_DIR}/pg_hba.conf.tmpl" "$HBA_FILE"
+
+(umask 077 && : > "$IDENT_FILE")
+chmod 600 "$IDENT_FILE"
+
+write_fnos_conf_atomic "$HOST" "$PORT"
+
+if [ "$DO_CREATE_USER" -eq 1 ]; then
+    # Start PostgreSQL on private Unix socket ONLY (listen_addresses='') for safe provisioning
+    if ! "$PG_CTL" -D "$PGDATA" -l "$STARTUP_LOG" \
+        -o "-c config_file=${CONF_FILE} -c listen_addresses=''" \
+        -w -t 60 start >/dev/null 2>&1; then
+        die "临时启动 PostgreSQL 创建业务账号失败，请检查 ${STARTUP_LOG}。"
+    fi
+    TEMP_PG_STARTED=1
+
+    _attempt=0
+    while [ "$_attempt" -lt 20 ]; do
+        if "$PG_ISREADY" -q -h "$RUN_DIR" -p "$PORT"; then
+            break
+        fi
+        _attempt=$((_attempt + 1))
+        sleep 1
+    done
+    "$PG_ISREADY" -q -h "$RUN_DIR" -p "$PORT" || die "临时启动 PostgreSQL 后未在预期时间内就绪。"
+
+    ESC_SU_PW="$(escape_pgpass_field "$SUPERPASS")"
+    ESC_SU="$(escape_pgpass_field "$SUPERUSER")"
+    (
+        umask 077
+        PGPASSFILE_TMP="$(mktemp "${TRIM_PKGTMP}/pgpass.XXXXXX")"
+        printf '*:%s:*:%s:%s\n' "$PORT" "$ESC_SU" "$ESC_SU_PW" > "$PGPASSFILE_TMP"
+        printf '%s' "$PGPASSFILE_TMP" > "${TRIM_PKGTMP}/.pgpasspath.$$"
+    )
+    PGPASSFILE_TMP="$(cat "${TRIM_PKGTMP}/.pgpasspath.$$")"
+    rm -f "${TRIM_PKGTMP}/.pgpasspath.$$"
+    chmod 600 "$PGPASSFILE_TMP"
+    unset ESC_SU_PW ESC_SU SUPERPASS
+
+    ROLE_EXISTS="$(PGPASSFILE="$PGPASSFILE_TMP" "$PSQL" \
+        -h "$RUN_DIR" -p "$PORT" -U "$SUPERUSER" -d postgres \
+        -tAc "SELECT 1 FROM pg_roles WHERE rolname = '${NEW_USER}';" 2>/dev/null || true)"
+
+    if [ "$ROLE_EXISTS" != "1" ]; then
+        ESC_NEW_PW="$(escape_sql_literal "$NEW_PASS")"
+        (
+            umask 077
+            SQLFILE="$(mktemp "${TRIM_PKGTMP}/pguser.XXXXXX.sql")"
+            printf "SET standard_conforming_strings = on;\n" > "$SQLFILE"
+            printf "CREATE ROLE \"%s\" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '%s';\n" "$NEW_USER" "$ESC_NEW_PW" >> "$SQLFILE"
+            printf '%s' "$SQLFILE" > "${TRIM_PKGTMP}/.sqlpath.$$"
+        )
+        SQLFILE="$(cat "${TRIM_PKGTMP}/.sqlpath.$$")"
+        rm -f "${TRIM_PKGTMP}/.sqlpath.$$"
+        chmod 600 "$SQLFILE"
+        unset ESC_NEW_PW NEW_PASS
+
+        if ! PGPASSFILE="$PGPASSFILE_TMP" "$PSQL" \
+            -h "$RUN_DIR" -p "$PORT" -U "$SUPERUSER" -d postgres \
+            -v ON_ERROR_STOP=1 -q -f "$SQLFILE" >/dev/null 2>>"${LOG_DIR}/initdb.log"; then
+            die "创建普通业务账号 ${NEW_USER} 失败，请检查 ${LOG_DIR}/initdb.log。"
+        fi
+        rm -f "$SQLFILE"
+        SQLFILE=""
+    else
+        log_msg "Role ${NEW_USER} already exists; skipping creation."
+    fi
+
+    DB_EXISTS="$(PGPASSFILE="$PGPASSFILE_TMP" "$PSQL" \
+        -h "$RUN_DIR" -p "$PORT" -U "$SUPERUSER" -d postgres \
+        -tAc "SELECT 1 FROM pg_database WHERE datname = '${NEW_DB}';" 2>/dev/null || true)"
+
+    if [ "$DB_EXISTS" != "1" ]; then
+        (
+            umask 077
+            SQLFILE="$(mktemp "${TRIM_PKGTMP}/pgdb.XXXXXX.sql")"
+            printf "CREATE DATABASE \"%s\" OWNER \"%s\";\n" "$NEW_DB" "$NEW_USER" > "$SQLFILE"
+            printf "REVOKE ALL ON DATABASE \"%s\" FROM PUBLIC;\n" "$NEW_DB" >> "$SQLFILE"
+            printf "GRANT ALL PRIVILEGES ON DATABASE \"%s\" TO \"%s\";\n" "$NEW_DB" "$NEW_USER" >> "$SQLFILE"
+            printf '%s' "$SQLFILE" > "${TRIM_PKGTMP}/.sqlpath.$$"
+        )
+        SQLFILE="$(cat "${TRIM_PKGTMP}/.sqlpath.$$")"
+        rm -f "${TRIM_PKGTMP}/.sqlpath.$$"
+        chmod 600 "$SQLFILE"
+
+        if ! PGPASSFILE="$PGPASSFILE_TMP" "$PSQL" \
+            -h "$RUN_DIR" -p "$PORT" -U "$SUPERUSER" -d postgres \
+            -v ON_ERROR_STOP=1 -q -f "$SQLFILE" >/dev/null 2>>"${LOG_DIR}/initdb.log"; then
+            die "创建数据库 ${NEW_DB} 失败，请检查 ${LOG_DIR}/initdb.log。"
+        fi
+        rm -f "$SQLFILE"
+        SQLFILE=""
+    else
+        log_msg "Database ${NEW_DB} already exists; skipping creation."
+    fi
+
+    if ! "$PG_CTL" -D "$PGDATA" -m fast -w -t 30 stop >/dev/null 2>&1; then
+        die "初始化账号后停止临时 PostgreSQL 实例失败。"
+    fi
+    TEMP_PG_STARTED=0
+    log_msg "Provisioned account '${NEW_USER}' and database '${NEW_DB}'."
+fi
+
+log_msg "PostgreSQL ${PG_MAJOR} initialized successfully (host=${HOST}, port=${PORT})."
+exit 0

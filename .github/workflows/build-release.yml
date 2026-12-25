@@ -1,0 +1,213 @@
+name: Build & Release FPK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      pg_version:
+        description: "PostgreSQL source version"
+        required: false
+        default: "19.0"
+      pg_sha256:
+        description: "PostgreSQL tarball SHA-256"
+        required: false
+        default: "763a0da85d78278db309b7fdc63dc7f980b256507a97384f074a6c78dd6d926a"
+      with_pgvector:
+        description: "Bundle pgvector extension"
+        type: boolean
+        required: false
+        default: true
+      pgvector_ref:
+        description: "pgvector git tag/ref"
+        required: false
+        default: "v1.0.0"
+      pgvector_sha256:
+        description: "Optional pgvector tarball SHA-256 (leave empty to clone tag)"
+        required: false
+        default: ""
+      require_signed:
+        description: "Fail if developer signing secrets are not configured"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FNPACK_VERSION: "1.3.4"
+  FNPACK_URL: "https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64"
+
+jobs:
+  build-pgsql:
+    name: Build PostgreSQL (${{ matrix.fnos_arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fnos_arch: x86
+            build_arch: amd64
+            runner: ubuntu-24.04
+          - fnos_arch: arm
+            build_arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and verify relocatable PostgreSQL
+        env:
+          BUILD_ARCH: ${{ matrix.build_arch }}
+          FNOS_ARCH: ${{ matrix.fnos_arch }}
+          USE_GHA_CACHE: "1"
+          GHA_CACHE_SCOPE: pgsql-${{ matrix.fnos_arch }}
+          PG_VERSION: ${{ inputs.pg_version || '19.0' }}
+          PG_SHA256: ${{ inputs.pg_sha256 || '763a0da85d78278db309b7fdc63dc7f980b256507a97384f074a6c78dd6d926a' }}
+          WITH_PGVECTOR_INPUT: ${{ inputs.with_pgvector }}
+          PGVECTOR_REF: ${{ inputs.pgvector_ref || 'v1.0.0' }}
+          PGVECTOR_SHA256: ${{ inputs.pgvector_sha256 || '' }}
+        run: |
+          if [ "$WITH_PGVECTOR_INPUT" = "false" ]; then
+            export WITH_PGVECTOR="0"
+          else
+            export WITH_PGVECTOR="1"
+          fi
+          ./scripts/build-pgsql.sh "$BUILD_ARCH"
+          tar -C "build/pgsql-${FNOS_ARCH}" -czf "build/pgsql-${FNOS_ARCH}.tar.gz" pgsql
+          ls -lh "build/pgsql-${FNOS_ARCH}.tar.gz"
+
+      - name: Upload PostgreSQL tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pgsql-${{ matrix.fnos_arch }}
+          path: build/pgsql-${{ matrix.fnos_arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  package-fpk:
+    name: Package .fpk (x86 & arm)
+    needs: build-pgsql
+    runs-on: ubuntu-24.04
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download x86 PostgreSQL tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: pgsql-x86
+          path: build/downloads
+
+      - name: Download arm PostgreSQL tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: pgsql-arm
+          path: build/downloads
+
+      - name: Extract PostgreSQL payloads (preserving permissions and symlinks)
+        run: |
+          mkdir -p build/pgsql-x86 build/pgsql-arm
+          tar -xzf build/downloads/pgsql-x86.tar.gz -C build/pgsql-x86
+          tar -xzf build/downloads/pgsql-arm.tar.gz -C build/pgsql-arm
+
+      - name: Install fnpack
+        run: |
+          mkdir -p "${RUNNER_TEMP}/bin"
+          curl -fsSL -o "${RUNNER_TEMP}/bin/fnpack" "$FNPACK_URL"
+          chmod +x "${RUNNER_TEMP}/bin/fnpack"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/bin/fnpack" --help | head -n 5
+
+      - name: Import developer signing certificate (if configured)
+        id: signing
+        env:
+          FNPACK_DEVELOPER_KEY: ${{ secrets.FNPACK_DEVELOPER_KEY }}
+          FNPACK_DEVELOPER_CRT: ${{ secrets.FNPACK_DEVELOPER_CRT }}
+          REQUIRE_SIGNED: ${{ inputs.require_signed || 'false' }}
+        run: |
+          if [ -n "$FNPACK_DEVELOPER_KEY" ] && [ -n "$FNPACK_DEVELOPER_CRT" ]; then
+            cert_dir="${RUNNER_TEMP}/fnpack-cert"
+            (
+              umask 077
+              mkdir -p "$cert_dir"
+              printf '%s\n' "$FNPACK_DEVELOPER_KEY" > "${cert_dir}/developer.key"
+              printf '%s\n' "$FNPACK_DEVELOPER_CRT" > "${cert_dir}/developer.crt"
+            )
+            fnpack cert import -key "${cert_dir}/developer.key" -crt "${cert_dir}/developer.crt"
+            fnpack cert status
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$REQUIRE_SIGNED" = "true" ]; then
+              echo "::error::FNPACK_DEVELOPER_KEY and FNPACK_DEVELOPER_CRT secrets are required when require_signed=true."
+              exit 1
+            fi
+            echo "::warning::Signing secrets not configured; building unsigned .fpk (--nosign) for local testing only."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build x86 and arm .fpk packages
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          if [ "$SIGNED" = "true" ]; then
+            ./scripts/build-fpk.sh x86
+            ./scripts/build-fpk.sh arm
+          else
+            ./scripts/build-fpk.sh x86 --nosign
+            ./scripts/build-fpk.sh arm --nosign
+          fi
+          (cd dist && sha256sum *.fpk > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Clean up temporary signing material
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/fnpack-cert" "${HOME}/.fnpack"
+
+      - name: Upload .fpk artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fn-postgresql-fpk
+          path: |
+            dist/*.fpk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: package-fpk
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download .fpk artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: fn-postgresql-fpk
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            Signed: `${{ needs.package-fpk.outputs.signed }}`
+
+            > 若 `Signed: false`，本包为 `--nosign` 未签名调试包，仅限本地测试，不可提交 fnOS 应用中心上架。
+          files: |
+            dist/*.fpk
+            dist/SHA256SUMS.txt

@@ -1,0 +1,201 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Validate manifests, configs, and scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dash and shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dash shellcheck
+
+      - name: Check executable permissions and shell syntax
+        run: |
+          for f in cmd/main cmd/common.sh cmd/install_init cmd/install_callback \
+                   cmd/config_init cmd/config_callback cmd/upgrade_init \
+                   cmd/upgrade_callback cmd/uninstall_init cmd/uninstall_callback; do
+            test -x "$f" || { echo "Missing +x on $f" >&2; exit 1; }
+            sh -n "$f"
+            dash -n "$f"
+          done
+          for f in scripts/build-pgsql.sh scripts/verify-binaries.sh scripts/build-fpk.sh; do
+            test -x "$f" || { echo "Missing +x on $f" >&2; exit 1; }
+            bash -n "$f"
+          done
+
+      - name: Run shellcheck
+        run: |
+          shellcheck -s sh -S warning -e SC1091,SC2034,SC2154 cmd/*
+          shellcheck -s bash -S warning scripts/*.sh
+
+      - name: Validate manifest, JSON files, and icons
+        run: |
+          python3 - <<'PY'
+          import json, struct
+
+          # Validate manifest is flat key=value (no INI sections) and satisfies fnOS rules
+          kv = {}
+          with open("manifest", encoding="utf-8") as f:
+              for lineno, raw in enumerate(f, 1):
+                  line = raw.strip()
+                  if not line:
+                      continue
+                  assert not line.startswith("["), f"manifest line {lineno}: INI section not allowed"
+                  assert "=" in line, f"manifest line {lineno}: expected key=value"
+                  k, v = line.split("=", 1)
+                  kv[k.strip()] = v.strip()
+
+          for required in ("appname", "version", "display_name", "desc", "source",
+                           "platform", "os_min_version", "ctl_stop", "checkport", "service_port"):
+              assert required in kv and kv[required], f"manifest missing {required}"
+
+          assert kv["source"] == "thirdparty", f"unexpected source: {kv['source']}"
+          assert kv["platform"] in ("x86", "arm"), f"platform must be x86 or arm, got {kv['platform']}"
+          assert kv["ctl_stop"] == "true", "ctl_stop must be true"
+          assert kv["checkport"] == "true", "checkport must be true"
+          assert "${wizard_port}" in kv["service_port"], "service_port must reference ${wizard_port}"
+
+          ver_tuple = tuple(int(x) for x in kv["os_min_version"].split("."))
+          assert ver_tuple >= (1, 2, 1200), f"os_min_version must be >= 1.2.1200, got {kv['os_min_version']}"
+          print("OK manifest:", kv["appname"], kv["version"])
+
+          # Validate JSON files
+          for path in ("config/privilege", "config/resource",
+                       "wizard/install", "wizard/config", "wizard/upgrade", "wizard/uninstall"):
+              with open(path, encoding="utf-8") as f:
+                  data = json.load(f)
+              if path.startswith("wizard/"):
+                  assert isinstance(data, list) and len(data) >= 1, f"{path} must be a non-empty list"
+              else:
+                  assert isinstance(data, dict), f"{path} must be a JSON object"
+              print(f"OK JSON {path}")
+
+          with open("config/privilege", encoding="utf-8") as f:
+              priv = json.load(f)
+          assert priv.get("defaults", {}).get("run-as") == "package", "must run-as=package"
+
+          # Validate PNG icons
+          for path, expected in (("ICON.PNG", (64, 64)), ("ICON_256.PNG", (256, 256))):
+              with open(path, "rb") as f:
+                  raw = f.read()
+              assert len(raw) <= 1024 * 1024, f"{path} exceeds 1024 KB"
+              assert raw[:8] == b"\x89PNG\r\n\x1a\n", f"{path} bad PNG signature"
+              w, h, bd, ct = struct.unpack(">IIBB", raw[16:26])
+              assert (w, h) == expected, f"{path} expected {expected}, got {(w, h)}"
+              assert bd == 8 and ct in (2, 6), f"{path} expected 8-bit RGB/RGBA"
+              print(f"OK PNG {path} {w}x{h} ({len(raw)} bytes)")
+          PY
+
+      - name: Run dash unit and lifecycle mock tests
+        run: |
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          mkdir -p "$TMP/app/templates" "$TMP/etc/conf.d" "$TMP/var/data/pg19" "$TMP/var/logs" "$TMP/var/run" "$TMP/tmp"
+          cp app/templates/* "$TMP/app/templates/"
+          export TRIM_APPDEST="$TMP/app"
+          export TRIM_PKGETC="$TMP/etc"
+          export TRIM_PKGVAR="$TMP/var"
+          export TRIM_PKGTMP="$TMP/tmp"
+          export TRIM_TEMP_LOGFILE="$TMP/tmp/err.log"
+
+          dash -eu -c '
+            . ./cmd/common.sh
+            assert_ok() { "$@" || { echo "FAIL expected ok: $*"; exit 1; }; }
+            assert_fail() { if ("$@"); then echo "FAIL expected fail: $*"; exit 1; fi; }
+
+            assert_ok validate_port 1024
+            assert_ok validate_port 5432
+            assert_ok validate_port 65535
+            assert_fail validate_port 80
+            assert_fail validate_port 65536
+            assert_fail validate_port 05432
+            assert_fail validate_port abc
+
+            assert_ok validate_host 127.0.0.1
+            assert_ok validate_host 0.0.0.0
+            assert_ok validate_host "*"
+            assert_ok validate_host "::1"
+            assert_ok validate_host "127.0.0.1,192.168.1.10"
+            assert_fail validate_host "127.0.0.1,"
+            assert_fail validate_host "127.0.0.1 0.0.0.0"
+            assert_fail validate_host "127.0.0.1'\'';evil"
+            assert_fail validate_host "$(printf "127.0.0.1\n0.0.0.0")"
+
+            assert_ok validate_identifier postgres
+            assert_ok validate_identifier app_user_1
+            assert_fail validate_identifier Postgres
+            assert_fail validate_identifier "app-user"
+
+            assert_ok validate_password "Strong!Pass:123\\'\''"
+            assert_fail validate_password "short7"
+            assert_fail validate_password "$(printf "GoodPass1\nLine2")"
+
+            [ "$(escape_sql_literal "a'\''b\\c\$\$d")" = "a'\'''\''b\\c\$\$d" ]
+            [ "$(escape_pgpass_field "p:a\\s:s")" = "p\\:a\\\\s\\:s" ]
+
+            ensure_runtime_dirs
+            write_fnos_conf_atomic "127.0.0.1,::1" "15432"
+            [ "$(read_fnos_conf_value port 5432)" = "15432" ]
+            [ "$(read_fnos_conf_value listen_addresses 127.0.0.1)" = "127.0.0.1,::1" ]
+
+            assert_fail ensure_safe_dir_var "/vol1" "TRIM_PKGVAR"
+            assert_fail ensure_safe_dir_var "/" "TRIM_PKGVAR"
+          '
+
+          if wizard_host=127.0.0.1 wizard_port=15432 wizard_superuser=postgres wizard_password=StrongPass123 \
+             wizard_create_user=true ./cmd/install_init 2>/dev/null; then
+            echo "FAIL install_init should reject empty new user" >&2
+            exit 1
+          fi
+          wizard_host=127.0.0.1 wizard_port=15432 wizard_superuser=postgres wizard_password=StrongPass123 \
+            wizard_create_user=true wizard_new_user=app_user wizard_new_password=StrongPass456 \
+            wizard_new_db=app_db ./cmd/install_init
+
+          wizard_host=0.0.0.0 wizard_port=15433 ./cmd/config_init
+          wizard_host=0.0.0.0 wizard_port=15433 ./cmd/config_callback
+          grep -q "listen_addresses = '0.0.0.0'" "$TRIM_PKGETC/conf.d/99-fnos.conf"
+          grep -q "port = 15433" "$TRIM_PKGETC/conf.d/99-fnos.conf"
+
+          set +e
+          ./cmd/main status
+          rc=$?
+          set -e
+          [ "$rc" -eq 3 ]
+
+          mkdir -p "$TRIM_PKGVAR/data/pg18"
+          printf "18\n" > "$TRIM_PKGVAR/data/pg18/PG_VERSION"
+          if ./cmd/upgrade_init 2>/dev/null; then
+            echo "FAIL upgrade_init should block cross-major PG18 data" >&2
+            exit 1
+          fi
+          rm -rf "$TRIM_PKGVAR/data/pg18"
+          ./cmd/upgrade_init
+
+          touch "$TRIM_PKGVAR/data/pg19/sentinel"
+          wizard_keep_data=true ./cmd/uninstall_callback
+          test -f "$TRIM_PKGVAR/data/pg19/sentinel"
+          wizard_keep_data="" ./cmd/uninstall_callback
+          test -f "$TRIM_PKGVAR/data/pg19/sentinel"
+          wizard_keep_data=false ./cmd/uninstall_callback
+          test ! -d "$TRIM_PKGVAR/data"
+
+          echo "All CI unit and lifecycle tests passed."

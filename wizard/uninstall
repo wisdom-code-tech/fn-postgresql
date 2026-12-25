@@ -1,0 +1,27 @@
+[
+  {
+    "stepTitle": "卸载数据选项",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_keep_data",
+        "label": "数据库数据与配置处理方式",
+        "initValue": "true",
+        "options": [
+          {
+            "label": "保留数据库数据、日志与配置（推荐，重装后可继续使用）",
+            "value": "true"
+          },
+          {
+            "label": "永久删除本应用全部数据库数据、日志与配置（不可恢复）",
+            "value": "false"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "此操作仅影响 fn-postgresql 自身私有目录，不会删除应用目录以外的任何文件。"
+      }
+    ]
+  }
+]

@@ -1,0 +1,48 @@
+# fn-postgresql main configuration file
+# Wizard-managed network settings live in conf.d/99-fnos.conf.
+# To override settings persistently without being overwritten by wizard changes,
+# place custom settings in postgresql.conf or conf.d/99-zzz-custom.conf.
+
+data_directory = '__DATA_DIR__'
+hba_file = '__HBA_FILE__'
+ident_file = '__IDENT_FILE__'
+
+# Connection & auth
+max_connections = 100
+password_encryption = scram-sha-256
+
+# TLS (optional: enable after placing certificate and key readable by package user)
+ssl = off
+#ssl_cert_file = 'server.crt'
+#ssl_key_file = 'server.key'
+
+# Memory & WAL defaults (conservative for NAS environments)
+shared_buffers = 128MB
+work_mem = 4MB
+maintenance_work_mem = 64MB
+dynamic_shared_memory_type = posix
+wal_level = replica
+max_wal_size = 1GB
+min_wal_size = 80MB
+
+# Extensions
+shared_preload_libraries = 'pg_stat_statements'
+
+# Logging (7-day rotating log files to avoid filling NAS volumes)
+logging_collector = on
+log_directory = '__LOG_DIR__'
+log_filename = 'postgresql-%a.log'
+log_truncate_on_rotation = on
+log_rotation_age = 1d
+log_rotation_size = 50MB
+log_line_prefix = '%m [%p] %u@%d '
+log_timezone = '__TIMEZONE__'
+
+# Locale & time
+timezone = '__TIMEZONE__'
+datestyle = 'iso, mdy'
+lc_messages = 'C'
+default_text_search_config = 'pg_catalog.simple'
+
+# Include wizard-managed and custom drop-in configs
+include_dir = 'conf.d'

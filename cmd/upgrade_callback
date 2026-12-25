@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "${SCRIPT_DIR}/common.sh"
+
+ensure_runtime_dirs
+check_pg_major_compat
+
+TZ_VALUE="$(resolve_timezone)"
+if [ ! -f "$CONF_FILE" ] && [ -f "${PGDATA}/PG_VERSION" ]; then
+    R_DATA_DIR="$PGDATA" R_HBA_FILE="$HBA_FILE" R_IDENT_FILE="$IDENT_FILE" \
+    R_LOG_DIR="$LOG_DIR" R_RUN_DIR="$RUN_DIR" R_TIMEZONE="$TZ_VALUE" \
+    R_HOST="" R_PORT="" \
+    render_template_atomic "${TMPL_DIR}/postgresql.conf.tmpl" "$CONF_FILE"
+fi
+if [ ! -f "$HBA_FILE" ] && [ -f "${PGDATA}/PG_VERSION" ]; then
+    R_DATA_DIR="" R_HBA_FILE="" R_IDENT_FILE="" R_LOG_DIR="" R_RUN_DIR="" \
+    R_TIMEZONE="" R_HOST="" R_PORT="" \
+    render_template_atomic "${TMPL_DIR}/pg_hba.conf.tmpl" "$HBA_FILE"
+fi
+if [ ! -f "$IDENT_FILE" ] && [ -f "${PGDATA}/PG_VERSION" ]; then
+    (umask 077 && : > "$IDENT_FILE")
+    chmod 600 "$IDENT_FILE"
+fi
+
+log_msg "Upgrade check complete; existing data and configs preserved."
+exit 0
