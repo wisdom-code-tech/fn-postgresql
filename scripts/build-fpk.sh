@@ -58,6 +58,7 @@ build_one() {
     cp -R "${ROOT_DIR}/wizard" "${stage}/wizard"
     cp -R "${ROOT_DIR}/cmd" "${stage}/cmd"
     mkdir -p "${stage}/app"
+    cp -R "${ROOT_DIR}/app/bin" "${stage}/app/bin"
     cp -R "${ROOT_DIR}/app/templates" "${stage}/app/templates"
     cp -R "$pg_src" "${stage}/app/pgsql"
 
@@ -70,7 +71,7 @@ build_one() {
     ' "${stage}/manifest" > "${stage}/manifest.tmp"
     mv "${stage}/manifest.tmp" "${stage}/manifest"
 
-    chmod +x "${stage}/cmd/"*
+    chmod +x "${stage}/cmd/"* "${stage}/app/bin/"*
 
     echo "==> Building .fpk for platform=${arch}..."
     (

@@ -1,1 +1,27 @@
-{}
+{
+  "usr-local-linker": {
+    "bin": [
+      "bin/psql19",
+      "bin/pg_isready19",
+      "bin/pg_dump19",
+      "bin/pg_dumpall19",
+      "bin/pg_restore19",
+      "bin/pg_ctl19",
+      "bin/pg_basebackup19",
+      "bin/pg_checksums19",
+      "bin/pg_controldata19",
+      "bin/pg_resetwal19",
+      "bin/pg_rewind19",
+      "bin/pg_upgrade19",
+      "bin/pg_config19",
+      "bin/initdb19",
+      "bin/createdb19",
+      "bin/dropdb19",
+      "bin/createuser19",
+      "bin/dropuser19",
+      "bin/vacuumdb19",
+      "bin/reindexdb19",
+      "bin/clusterdb19"
+    ]
+  }
+}

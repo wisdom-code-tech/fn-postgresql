@@ -74,6 +74,25 @@ CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 ```
 
+## 全局命令行工具（`*19`）
+
+由于 fnOS 内置了 PostgreSQL 15，本应用通过 `config/resource` 的 `usr-local-linker` 将命令行工具以 `19` 后缀软链接到 `/usr/local/bin/`，避免与系统自带的 `psql` 等命令冲突：
+
+- 常用连接与检查：`psql19`、`pg_isready19`、`pg_config19`
+- 备份与恢复：`pg_dump19`、`pg_dumpall19`、`pg_restore19`、`pg_basebackup19`
+- 运维与升级：`pg_ctl19`、`initdb19`、`pg_upgrade19`、`pg_checksums19`、`pg_controldata19`、`pg_resetwal19`、`pg_rewind19`
+- 库/角色与维护：`createdb19`、`dropdb19`、`createuser19`、`dropuser19`、`vacuumdb19`、`reindexdb19`、`clusterdb19`
+
+使用示例：
+
+```bash
+# 通过 TCP 连接本地实例（替换为实际端口）
+psql19 -h 127.0.0.1 -p 15432 -U postgres -d postgres
+
+# 通过私有 Unix Socket 连接（目录权限为 0700，需切换到包用户）
+sudo -u fn-postgresql psql19 -h /var/apps/fn-postgresql/var/run -p 15432 -U postgres -d postgres
+```
+
 ## GitHub Actions
 
 仓库已配置三条解耦的工作流：

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+SELF="$(readlink -f -- "$0")"
+BIN_DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)"
+TOOL="$(basename -- "$SELF")"
+TOOL="${TOOL%19}"
+exec "${BIN_DIR}/../pgsql/bin/${TOOL}" "$@"

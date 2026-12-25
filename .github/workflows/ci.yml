@@ -37,6 +37,11 @@ jobs:
             sh -n "$f"
             dash -n "$f"
           done
+          for f in app/bin/*; do
+            test -x "$f" || { echo "Missing +x on $f" >&2; exit 1; }
+            sh -n "$f"
+            dash -n "$f"
+          done
           for f in scripts/build-pgsql.sh scripts/verify-binaries.sh scripts/build-fpk.sh; do
             test -x "$f" || { echo "Missing +x on $f" >&2; exit 1; }
             bash -n "$f"
@@ -45,6 +50,7 @@ jobs:
       - name: Run shellcheck
         run: |
           shellcheck -s sh -S warning -e SC1091,SC2034,SC2154 cmd/*
+          shellcheck -s sh -S warning app/bin/*
           shellcheck -s bash -S warning scripts/*.sh
 
       - name: Validate manifest, JSON files, and icons
@@ -92,6 +98,18 @@ jobs:
           with open("config/privilege", encoding="utf-8") as f:
               priv = json.load(f)
           assert priv.get("defaults", {}).get("run-as") == "package", "must run-as=package"
+
+          # Validate usr-local-linker entries exist, are executable, and carry the 19 suffix
+          import os
+          with open("config/resource", encoding="utf-8") as f:
+              res = json.load(f)
+          linked_bins = res.get("usr-local-linker", {}).get("bin", [])
+          assert linked_bins, "usr-local-linker.bin should declare *19 CLI tools"
+          for rel in linked_bins:
+              assert rel.startswith("bin/") and rel.endswith("19"), f"unsafe linker entry: {rel}"
+              full = os.path.join("app", rel)
+              assert os.path.isfile(full) and os.access(full, os.X_OK), f"missing or non-exec {full}"
+          print(f"OK usr-local-linker ({len(linked_bins)} versioned CLI entries)")
 
           # Validate PNG icons
           for path, expected in (("ICON.PNG", (64, 64)), ("ICON_256.PNG", (256, 256))):

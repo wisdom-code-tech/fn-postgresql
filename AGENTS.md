@@ -58,7 +58,7 @@ fn-postgresql/
 ├── ICON_256.PNG               # 256x256 sRGB PNG
 ├── config/
 │   ├── privilege              # run-as=package 及专用用户/组
-│   └── resource               # 仅声明实际需要项（纯服务期可为空对象 {}）
+│   └── resource               # 仅声明 usr-local-linker（暴露 *19 后缀 CLI，避免与系统 PG15 冲突）
 ├── cmd/
 │   ├── main                   # start / stop / status
 │   ├── install_init
