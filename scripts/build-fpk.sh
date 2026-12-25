@@ -6,12 +6,22 @@ set -euo pipefail
 #   ./scripts/build-fpk.sh x86 [--nosign]
 #   ./scripts/build-fpk.sh arm [--nosign]
 #   ./scripts/build-fpk.sh all [--nosign]
+# Optional env:
+#   APP_VERSION=19.0.0-3  Override version= in the staged manifest without modifying git files.
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
 
 TARGET="${1:-}"
 SIGN_FLAG="${2:-}"
+APP_VERSION="${APP_VERSION:-}"
+
+if [ -n "$APP_VERSION" ]; then
+    if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$'; then
+        echo "Invalid APP_VERSION: '${APP_VERSION}' (expected e.g. 19.0.0 or 19.0.0-3)" >&2
+        exit 1
+    fi
+fi
 
 if [ -z "$TARGET" ]; then
     echo "Usage: $0 <x86|arm|all> [--nosign]" >&2
@@ -62,12 +72,16 @@ build_one() {
     cp -R "${ROOT_DIR}/app/templates" "${stage}/app/templates"
     cp -R "$pg_src" "${stage}/app/pgsql"
 
-    # Set target platform in staged manifest
-    awk -v plat="$arch" '
-        BEGIN { replaced = 0 }
-        /^platform=/ { print "platform=" plat; replaced = 1; next }
+    # Set target platform (and optional APP_VERSION) in staged manifest
+    awk -v plat="$arch" -v app_ver="$APP_VERSION" '
+        BEGIN { plat_done = 0; ver_done = 0 }
+        /^platform=/ { print "platform=" plat; plat_done = 1; next }
+        /^version=/ && app_ver != "" { print "version=" app_ver; ver_done = 1; next }
         { print }
-        END { if (!replaced) print "platform=" plat }
+        END {
+            if (!plat_done) print "platform=" plat
+            if (app_ver != "" && !ver_done) print "version=" app_ver
+        }
     ' "${stage}/manifest" > "${stage}/manifest.tmp"
     mv "${stage}/manifest.tmp" "${stage}/manifest"
 

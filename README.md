@@ -99,7 +99,7 @@ sudo -u fn-postgresql psql19 -h /var/apps/fn-postgresql/var/run -p 15432 -U post
 
 - **`.github/workflows/ci.yml`**：在 `main` 分支 push 与 PR 时自动校验 `manifest`、JSON、PNG 图标、`cmd/*`（`sh`/`dash`）、`scripts/*.sh`、`shellcheck` 以及全部单元/生命周期模拟测试。
 - **`.github/workflows/build-pgsql.yml`**：仅在 `docker/Dockerfile.pgsql`、`scripts/build-pgsql.sh`、`scripts/verify-binaries.sh`、该 workflow 变动或手动触发时运行；在原生 `ubuntu-24.04`（`amd64`）与 `ubuntu-24.04-arm`（`arm64`）Runner 上编译并校验 PostgreSQL 19，并将 `pgsql-x86.tar.gz`、`pgsql-arm.tar.gz` 和 `SHA256SUMS.txt` 发布到专属预编译 Release（如 `pgsql-v19.0-pgvector-v1.0.0`，`make_latest: false` 不覆盖正式版 Latest）。
-- **`.github/workflows/build-release.yml`**：推送 `v*` 标签或手动触发时，直接从对应 `pgsql-*` 预编译 Release 下载二进制并校验 SHA-256（支持同时固定 `DEFAULT_PGSQL_X86_SHA256` / `DEFAULT_PGSQL_ARM_SHA256`），秒级打包生成 `x86` 与 `arm` 两个 `.fpk` 文件及 `SHA256SUMS.txt`；标签触发时自动发布 GitHub Release。
+- **`.github/workflows/build-release.yml`**：推送 `v*` 标签或手动触发时，自动将标签去掉前缀 `v` 写入打包暂存区的 `manifest`（例如 `v19.0.0-3` → `version=19.0.0-3`，不改动仓库文件），并直接从对应 `pgsql-*` 预编译 Release 下载二进制并校验 SHA-256（支持同时固定 `DEFAULT_PGSQL_X86_SHA256` / `DEFAULT_PGSQL_ARM_SHA256`），秒级打包生成 `x86` 与 `arm` 两个 `.fpk` 文件及 `SHA256SUMS.txt`；标签触发时自动发布 GitHub Release。本地也可通过 `APP_VERSION=19.0.0-3 ./scripts/build-fpk.sh x86 --nosign` 覆盖版本号。
 
 如需 CI 生成正式签名包，在仓库 **Settings -> Secrets and variables -> Actions -> Repository secrets** 中配置：
 

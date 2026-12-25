@@ -6,6 +6,10 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      app_version:
+        description: "Optional manifest version override (auto-derived from v* tag on tag push)"
+        required: false
+        default: ""
       pgsql_tag:
         description: "Prebuilt PostgreSQL release tag (leave empty for default)"
         required: false
@@ -45,9 +49,38 @@ jobs:
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
       pgsql_tag: ${{ steps.fetch-pgsql.outputs.tag }}
+      app_version: ${{ steps.version.outputs.app_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve package version from tag or input
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          APP_VERSION_INPUT: ${{ inputs.app_version || '' }}
+        run: |
+          ver=""
+          if [ "$REF_TYPE" = "tag" ] && [ "${REF_NAME#v}" != "$REF_NAME" ]; then
+            ver="${REF_NAME#v}"
+          elif [ -n "$APP_VERSION_INPUT" ]; then
+            ver="${APP_VERSION_INPUT#v}"
+          fi
+
+          if [ -n "$ver" ]; then
+            if ! printf '%s' "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$'; then
+              echo "::error::Invalid package version '${ver}' derived from tag/input (expected e.g. 19.0.0 or 19.0.0-3)."
+              exit 1
+            fi
+            echo "Using manifest version=${ver}"
+            echo "### Package version: \`${ver}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            ver="$(awk -F= '/^version=/ {print $2; exit}' manifest)"
+            echo "Using repository manifest version=${ver}"
+            echo "### Package version: \`${ver}\` (from manifest)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "app_version=${ver}" >> "$GITHUB_OUTPUT"
 
       - name: Download and verify prebuilt PostgreSQL binaries
         id: fetch-pgsql
@@ -125,6 +158,7 @@ jobs:
       - name: Build x86 and arm .fpk packages
         env:
           SIGNED: ${{ steps.signing.outputs.signed }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
           if [ "$SIGNED" = "true" ]; then
             ./scripts/build-fpk.sh x86
@@ -171,6 +205,7 @@ jobs:
           generate_release_notes: true
           make_latest: true
           body: |
+            - Version: `${{ needs.package-fpk.outputs.app_version }}`
             - Prebuilt PostgreSQL binaries: `${{ needs.package-fpk.outputs.pgsql_tag }}`
             - Signed: `${{ needs.package-fpk.outputs.signed }}`
 
