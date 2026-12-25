@@ -6,22 +6,35 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
 ensure_safe_dir_var "$TRIM_PKGVAR" "TRIM_PKGVAR"
 ensure_safe_dir_var "$TRIM_PKGETC" "TRIM_PKGETC"
+ensure_safe_dir_var "$TRIM_PKGTMP" "TRIM_PKGTMP"
 
 KEEP_DATA="${wizard_keep_data:-true}"
 
-# Default strictly to preserving data unless user explicitly chose false/0/no.
+# Default strictly to preserving data unless user explicitly chose false/0/no/off.
 case "$KEEP_DATA" in
     false|FALSE|False|0|no|NO|off|OFF)
-        log_msg "User selected full removal; deleting app-owned PostgreSQL data and configs."
-        rm -rf "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/logs" "${TRIM_PKGVAR}/run"
+        log_msg "User selected full removal; deleting all app-owned PostgreSQL data, backups, logs, and configs."
+        rm -rf "${TRIM_PKGVAR}/data" \
+               "${TRIM_PKGVAR}/logs" \
+               "${TRIM_PKGVAR}/run" \
+               "${TRIM_PKGVAR}/backups"
+        rm -rf "${TRIM_PKGETC}/conf.d"
         rm -f "${TRIM_PKGETC}/postgresql.conf" \
               "${TRIM_PKGETC}/pg_hba.conf" \
               "${TRIM_PKGETC}/pg_ident.conf" \
-              "${TRIM_PKGETC}/conf.d/99-fnos.conf"
-        rmdir "${TRIM_PKGETC}/conf.d" 2>/dev/null || true
+              "${TRIM_PKGETC}/postgresql.conf.tmp."* \
+              "${TRIM_PKGETC}/pg_hba.conf.tmp."* \
+              "${TRIM_PKGETC}/pg_ident.conf.tmp."*
+        rm -f "${TRIM_PKGTMP}/fn-postgresql.lock" \
+              "${TRIM_PKGTMP}/fn-postgresql.v2.lock" \
+              "${TRIM_PKGTMP}/last-conf-backup"
         ;;
     *)
-        log_msg "Preserving PostgreSQL data and configuration under ${TRIM_PKGVAR} and ${TRIM_PKGETC}."
+        # Keep all persistent data and configuration intact for future reinstall.
+        rm -f "${TRIM_PKGTMP}/fn-postgresql.lock" \
+              "${TRIM_PKGTMP}/fn-postgresql.v2.lock" \
+              "${TRIM_PKGTMP}/last-conf-backup"
+        log_msg "Preserving PostgreSQL data, backups, logs, and configuration under ${TRIM_PKGVAR} and ${TRIM_PKGETC}."
         ;;
 esac
 

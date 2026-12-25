@@ -197,11 +197,71 @@ jobs:
           ./cmd/upgrade_init
 
           touch "$TRIM_PKGVAR/data/pg19/sentinel"
+          printf "19\n" > "$TRIM_PKGVAR/data/pg19/PG_VERSION"
+          printf "# custom\n" > "$TRIM_PKGETC/postgresql.conf"
+          printf "# custom drop-in\n" > "$TRIM_PKGETC/conf.d/99-zzz-custom.conf"
+          TRIM_OLD_APPVER=19.0.0 ./cmd/upgrade_init
+          test -d "$TRIM_PKGVAR/backups"
+          rm -f "$TRIM_PKGETC/conf.d/99-zzz-custom.conf"
+          ./cmd/upgrade_callback
+          grep -q "# custom drop-in" "$TRIM_PKGETC/conf.d/99-zzz-custom.conf"
+          grep -q "# custom" "$TRIM_PKGETC/postgresql.conf"
+          test -f "$TRIM_PKGVAR/data/pg19/sentinel"
+
+          # Verify cmd/main start does not leak flock FD 9 into spawned daemon
+          mkdir -p "$TMP/app/pgsql/bin"
+          cat > "$TMP/app/pgsql/bin/postgres" <<'EOF'
+          #!/bin/sh
+          sleep 30
+          EOF
+          chmod +x "$TMP/app/pgsql/bin/postgres"
+          cat > "$TMP/app/pgsql/bin/pg_ctl" <<'EOF'
+          #!/bin/sh
+          bin_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          data=""
+          action=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -D) data="$2"; shift 2 ;;
+              start|stop|status) action="$1"; shift ;;
+              *) shift ;;
+            esac
+          done
+          case "$action" in
+            start)
+              "${bin_dir}/postgres" 30 >/dev/null 2>&1 &
+              echo $! > "${data}/postmaster.pid"
+              ;;
+            stop)
+              if [ -f "${data}/postmaster.pid" ]; then
+                pid="$(cat "${data}/postmaster.pid")"
+                kill "$pid" 2>/dev/null || true
+                rm -f "${data}/postmaster.pid"
+              fi
+              ;;
+            status)
+              [ -f "${data}/postmaster.pid" ] && kill -0 "$(cat "${data}/postmaster.pid")" 2>/dev/null
+              ;;
+          esac
+          EOF
+          cat > "$TMP/app/pgsql/bin/pg_isready" <<'EOF'
+          #!/bin/sh
+          exit 0
+          EOF
+          chmod +x "$TMP/app/pgsql/bin/pg_ctl" "$TMP/app/pgsql/bin/pg_isready"
+          ./cmd/main start
+          python3 -c 'import fcntl, os; f=open(os.environ["TRIM_PKGTMP"]+"/fn-postgresql.v2.lock","w"); fcntl.flock(f, fcntl.LOCK_EX|fcntl.LOCK_NB); f.close()'
+          ./cmd/main restart
+          ./cmd/main stop
+
           wizard_keep_data=true ./cmd/uninstall_callback
           test -f "$TRIM_PKGVAR/data/pg19/sentinel"
+          test -d "$TRIM_PKGVAR/backups"
           wizard_keep_data="" ./cmd/uninstall_callback
           test -f "$TRIM_PKGVAR/data/pg19/sentinel"
           wizard_keep_data=false ./cmd/uninstall_callback
           test ! -d "$TRIM_PKGVAR/data"
+          test ! -d "$TRIM_PKGVAR/backups"
+          test ! -d "$TRIM_PKGETC/conf.d"
 
           echo "All CI unit and lifecycle tests passed."

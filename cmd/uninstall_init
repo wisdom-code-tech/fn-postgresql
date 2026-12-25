@@ -4,6 +4,12 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 . "${SCRIPT_DIR}/common.sh"
 
-# Ensure service is stopped before package removal.
-"${SCRIPT_DIR}/main" stop || true
+# Ensure PostgreSQL stops cleanly before package removal.
+# Do NOT delete any user data in uninstall_init in case uninstall is aborted.
+if is_pg_process_running; then
+    "${SCRIPT_DIR}/main" stop || \
+        "$PG_CTL" -D "$PGDATA" -m fast -w -t 30 stop >/dev/null 2>&1 9>&- || \
+        "$PG_CTL" -D "$PGDATA" -m immediate -w -t 15 stop >/dev/null 2>&1 9>&- || true
+    clean_stale_pid
+fi
 exit 0

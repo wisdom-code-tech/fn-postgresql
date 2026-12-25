@@ -7,22 +7,78 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ensure_runtime_dirs
 check_pg_major_compat
 
-TZ_VALUE="$(resolve_timezone)"
-if [ ! -f "$CONF_FILE" ] && [ -f "${PGDATA}/PG_VERSION" ]; then
-    R_DATA_DIR="$PGDATA" R_HBA_FILE="$HBA_FILE" R_IDENT_FILE="$IDENT_FILE" \
-    R_LOG_DIR="$LOG_DIR" R_RUN_DIR="$RUN_DIR" R_TIMEZONE="$TZ_VALUE" \
-    R_HOST="" R_PORT="" \
-    render_template_atomic "${TMPL_DIR}/postgresql.conf.tmpl" "$CONF_FILE"
-fi
-if [ ! -f "$HBA_FILE" ] && [ -f "${PGDATA}/PG_VERSION" ]; then
-    R_DATA_DIR="" R_HBA_FILE="" R_IDENT_FILE="" R_LOG_DIR="" R_RUN_DIR="" \
-    R_TIMEZONE="" R_HOST="" R_PORT="" \
-    render_template_atomic "${TMPL_DIR}/pg_hba.conf.tmpl" "$HBA_FILE"
-fi
-if [ ! -f "$IDENT_FILE" ] && [ -f "${PGDATA}/PG_VERSION" ]; then
-    (umask 077 && : > "$IDENT_FILE")
-    chmod 600 "$IDENT_FILE"
+BACKUP_PATH=""
+if [ -f "$UPGRADE_BACKUP_POINTER" ]; then
+    _cand="$(head -n 1 "$UPGRADE_BACKUP_POINTER" 2>/dev/null || true)"
+    if [ -n "$_cand" ] && [ -d "$_cand" ]; then
+        BACKUP_PATH="$_cand"
+    fi
 fi
 
+restore_if_missing() {
+    _rel="$1"
+    _dest="$2"
+    if [ ! -f "$_dest" ] && [ -n "$BACKUP_PATH" ] && [ -f "${BACKUP_PATH}/${_rel}" ]; then
+        cp -p "${BACKUP_PATH}/${_rel}" "$_dest"
+        chmod 600 "$_dest"
+        log_msg "Restored missing ${_dest} from upgrade backup."
+        return 0
+    fi
+    return 1
+}
+
+# Never run initdb or overwrite existing data/configs during upgrade.
+if [ -f "${PGDATA}/PG_VERSION" ]; then
+    TZ_VALUE="$(resolve_timezone)"
+
+    if ! restore_if_missing "postgresql.conf" "$CONF_FILE" && [ ! -f "$CONF_FILE" ]; then
+        R_DATA_DIR="$PGDATA" R_HBA_FILE="$HBA_FILE" R_IDENT_FILE="$IDENT_FILE" \
+        R_LOG_DIR="$LOG_DIR" R_RUN_DIR="$RUN_DIR" R_TIMEZONE="$TZ_VALUE" \
+        R_HOST="" R_PORT="" \
+        render_template_atomic "${TMPL_DIR}/postgresql.conf.tmpl" "$CONF_FILE"
+    fi
+
+    if ! restore_if_missing "pg_hba.conf" "$HBA_FILE" && [ ! -f "$HBA_FILE" ]; then
+        R_DATA_DIR="" R_HBA_FILE="" R_IDENT_FILE="" R_LOG_DIR="" R_RUN_DIR="" \
+        R_TIMEZONE="" R_HOST="" R_PORT="" \
+        render_template_atomic "${TMPL_DIR}/pg_hba.conf.tmpl" "$HBA_FILE"
+    fi
+
+    if ! restore_if_missing "pg_ident.conf" "$IDENT_FILE" && [ ! -f "$IDENT_FILE" ]; then
+        (umask 077 && : > "$IDENT_FILE")
+    fi
+
+    if [ ! -d "$CONF_D_DIR" ]; then
+        mkdir -p "$CONF_D_DIR"
+        chmod 700 "$CONF_D_DIR"
+    fi
+
+    if ! restore_if_missing "conf.d/99-fnos.conf" "$FNOS_CONF_FILE" && [ ! -f "$FNOS_CONF_FILE" ]; then
+        _host="${wizard_host:-127.0.0.1}"
+        _port="${wizard_port:-5432}"
+        validate_host "$_host" || _host="127.0.0.1"
+        validate_port "$_port" || _port="5432"
+        write_fnos_conf_atomic "$_host" "$_port"
+    fi
+
+    # Restore any additional custom drop-in configs that vanished during upgrade.
+    if [ -n "$BACKUP_PATH" ] && [ -d "${BACKUP_PATH}/conf.d" ]; then
+        for _cf in "${BACKUP_PATH}/conf.d"/*; do
+            [ -f "$_cf" ] || continue
+            _base="$(basename -- "$_cf")"
+            if [ ! -f "${CONF_D_DIR}/${_base}" ]; then
+                cp -p "$_cf" "${CONF_D_DIR}/${_base}"
+                chmod 600 "${CONF_D_DIR}/${_base}"
+                log_msg "Restored missing custom drop-in config ${CONF_D_DIR}/${_base}."
+            fi
+        done
+    fi
+
+    for _f in "$CONF_FILE" "$HBA_FILE" "$IDENT_FILE" "$FNOS_CONF_FILE"; do
+        [ -f "$_f" ] && chmod 600 "$_f" || true
+    done
+fi
+
+rm -f "$UPGRADE_BACKUP_POINTER" 2>/dev/null || true
 log_msg "Upgrade check complete; existing data and configs preserved."
 exit 0

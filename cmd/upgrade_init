@@ -4,6 +4,24 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 . "${SCRIPT_DIR}/common.sh"
 
-# Block destructive cross-major upgrades before binaries are replaced.
+# 1. Block destructive cross-major upgrades before binaries are replaced.
 check_pg_major_compat
+
+# 2. If PostgreSQL is still running (including older releases affected by a lock FD leak),
+#    perform a clean checkpoint shutdown directly via pg_ctl before swapping binaries.
+if is_pg_process_running; then
+    log_msg "Stopping running PostgreSQL cleanly before upgrade..."
+    if ! "$PG_CTL" -D "$PGDATA" -m fast -w -t 30 stop >/dev/null 2>&1 9>&-; then
+        if ! "$PG_CTL" -D "$PGDATA" -m immediate -w -t 15 stop >/dev/null 2>&1 9>&-; then
+            if is_pg_process_running; then
+                die "升级前无法停止当前 PostgreSQL 进程，已中止升级以保护数据完整性。"
+            fi
+        fi
+    fi
+    clean_stale_pid
+fi
+
+# 3. Snapshot existing configuration files (PGDATA itself is never copied or overwritten).
+backup_configs
+
 exit 0

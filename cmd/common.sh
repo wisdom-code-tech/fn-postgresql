@@ -21,6 +21,7 @@ PGDATA_BASE="${TRIM_PKGVAR}/data"
 PGDATA="${PGDATA_BASE}/pg${PG_MAJOR}"
 RUN_DIR="${TRIM_PKGVAR}/run"
 LOG_DIR="${TRIM_PKGVAR}/logs"
+BACKUP_DIR="${TRIM_PKGVAR}/backups"
 STARTUP_LOG="${LOG_DIR}/startup.log"
 
 CONF_DIR="${TRIM_PKGETC}"
@@ -30,7 +31,9 @@ FNOS_CONF_FILE="${CONF_D_DIR}/99-fnos.conf"
 HBA_FILE="${CONF_DIR}/pg_hba.conf"
 IDENT_FILE="${CONF_DIR}/pg_ident.conf"
 TMPL_DIR="${TRIM_APPDEST}/templates"
-LOCK_FILE="${TRIM_PKGTMP}/fn-postgresql.lock"
+# Versioned lock filename avoids deadlocking against older daemons that inherited v1 lock FD.
+LOCK_FILE="${TRIM_PKGTMP}/fn-postgresql.v2.lock"
+UPGRADE_BACKUP_POINTER="${TRIM_PKGTMP}/last-conf-backup"
 
 log_msg() {
     printf '[%s] %s\n' "$APP_NAME" "$1" >&2
@@ -343,12 +346,24 @@ is_pid_postgres() {
 
 clean_stale_pid() {
     _pidfile="${PGDATA}/postmaster.pid"
-    [ -f "$_pidfile" ] || return 0
-    _pid="$(head -n 1 "$_pidfile" 2>/dev/null | tr -d '[:space:]')"
-    if ! is_pid_postgres "$_pid"; then
-        log_msg "Removing stale postmaster.pid (pid=${_pid:-unknown})"
-        rm -f "$_pidfile"
+    if [ -f "$_pidfile" ]; then
+        _pid="$(head -n 1 "$_pidfile" 2>/dev/null | tr -d '[:space:]')"
+        if ! is_pid_postgres "$_pid"; then
+            log_msg "Removing stale postmaster.pid (pid=${_pid:-unknown})"
+            rm -f "$_pidfile"
+        fi
     fi
+
+    # Clean stale Unix socket lock files only when their recorded PID is no longer a postgres process.
+    for _slock in "${RUN_DIR}"/.s.PGSQL.*.lock; do
+        [ -f "$_slock" ] || continue
+        _spid="$(head -n 1 "$_slock" 2>/dev/null | tr -d '[:space:]')"
+        if ! is_pid_postgres "$_spid"; then
+            _sock="${_slock%.lock}"
+            log_msg "Removing stale socket lock ${_slock} (pid=${_spid:-unknown})"
+            rm -f "$_slock" "$_sock"
+        fi
+    done
 }
 
 is_pg_process_running() {
@@ -356,14 +371,60 @@ is_pg_process_running() {
     [ -f "${PGDATA}/postmaster.pid" ] || return 1
     _pid="$(head -n 1 "${PGDATA}/postmaster.pid" 2>/dev/null | tr -d '[:space:]')"
     is_pid_postgres "$_pid" || return 1
-    "$PG_CTL" -D "$PGDATA" status >/dev/null 2>&1
+    "$PG_CTL" -D "$PGDATA" status >/dev/null 2>&1 9>&-
 }
 
 is_pg_ready() {
     _port="$1"
     [ -x "$PG_ISREADY" ] || return 1
     is_pg_process_running || return 1
-    "$PG_ISREADY" -q -h "$RUN_DIR" -p "$_port"
+    "$PG_ISREADY" -q -h "$RUN_DIR" -p "$_port" 9>&-
+}
+
+backup_configs() {
+    ensure_safe_dir_var "$TRIM_PKGVAR" "TRIM_PKGVAR"
+    ensure_safe_dir_var "$TRIM_PKGETC" "TRIM_PKGETC"
+    ensure_safe_dir_var "$TRIM_PKGTMP" "TRIM_PKGTMP"
+
+    if [ ! -f "$CONF_FILE" ] && [ ! -f "$HBA_FILE" ] && [ ! -f "$FNOS_CONF_FILE" ]; then
+        return 0
+    fi
+
+    _old_ver="${TRIM_OLD_APPVER:-unknown}"
+    _safe_ver="$(VAL="$_old_ver" awk '
+        BEGIN {
+            v = ENVIRON["VAL"]
+            gsub(/[^A-Za-z0-9._-]/, "_", v)
+            if (v == "") v = "unknown"
+            print v
+        }
+    ')"
+    _stamp="$(date +%Y%m%d%H%M%S)"
+    _dest="${BACKUP_DIR}/conf-${_stamp}-${_safe_ver}"
+    (
+        umask 077
+        mkdir -p "$_dest"
+        [ -f "$CONF_FILE" ] && cp -p "$CONF_FILE" "${_dest}/postgresql.conf"
+        [ -f "$HBA_FILE" ] && cp -p "$HBA_FILE" "${_dest}/pg_hba.conf"
+        [ -f "$IDENT_FILE" ] && cp -p "$IDENT_FILE" "${_dest}/pg_ident.conf"
+        if [ -d "$CONF_D_DIR" ]; then
+            cp -Rp "$CONF_D_DIR" "${_dest}/conf.d"
+        fi
+        printf '%s\n' "$_dest" > "$UPGRADE_BACKUP_POINTER"
+    )
+    chmod 700 "$BACKUP_DIR" "$_dest" 2>/dev/null || true
+
+    # Retain only the 5 most recent configuration snapshots (names sort chronologically).
+    set -- "${BACKUP_DIR}"/conf-*
+    if [ -d "$1" ]; then
+        _remove_count=$(($# - 5))
+        while [ "$_remove_count" -gt 0 ]; do
+            rm -rf "$1"
+            shift
+            _remove_count=$((_remove_count - 1))
+        done
+    fi
+    log_msg "Backed up existing PostgreSQL configuration to ${_dest}."
 }
 
 check_port_available() {

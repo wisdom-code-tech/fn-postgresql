@@ -32,7 +32,8 @@ start_pg() {
             die "Port ${PORT} is already in use by another process."
         fi
         rotate_startup_log
-        if ! "$PG_CTL" -D "$PGDATA" -l "$STARTUP_LOG" -o "-c config_file=${CONF_FILE}" -w -t 60 start >/dev/null 2>&1; then
+        # Close lock FD 9 so the postgres daemon and its workers never inherit the flock.
+        if ! "$PG_CTL" -D "$PGDATA" -l "$STARTUP_LOG" -o "-c config_file=${CONF_FILE}" -w -t 60 start >/dev/null 2>&1 9>&-; then
             _tail=""
             if [ -f "$STARTUP_LOG" ]; then
                 _tail="$(tail -n 10 "$STARTUP_LOG" 2>/dev/null | tr '\n' ' ')"
@@ -56,6 +57,7 @@ start_pg() {
 
 stop_pg() {
     if [ ! -f "${PGDATA}/postmaster.pid" ]; then
+        clean_stale_pid
         return 0
     fi
 
@@ -64,14 +66,14 @@ stop_pg() {
         return 0
     fi
 
-    if "$PG_CTL" -D "$PGDATA" -m fast -w -t 30 stop >/dev/null 2>&1; then
+    if "$PG_CTL" -D "$PGDATA" -m fast -w -t 30 stop >/dev/null 2>&1 9>&-; then
         clean_stale_pid
         log_msg "PostgreSQL stopped cleanly."
         return 0
     fi
 
     log_msg "Fast stop timed out; attempting immediate stop..."
-    if "$PG_CTL" -D "$PGDATA" -m immediate -w -t 15 stop >/dev/null 2>&1; then
+    if "$PG_CTL" -D "$PGDATA" -m immediate -w -t 15 stop >/dev/null 2>&1 9>&-; then
         clean_stale_pid
         log_msg "PostgreSQL stopped (immediate)."
         return 0
@@ -101,18 +103,36 @@ status_pg() {
 
 run_locked() {
     _action="$1"
+    _lock_open=0
     if command -v flock >/dev/null 2>&1; then
         mkdir -p "$TRIM_PKGTMP" 2>/dev/null || true
         if [ -d "$TRIM_PKGTMP" ]; then
             exec 9>"$LOCK_FILE"
-            flock -w 60 9 || die "Timed out waiting for lifecycle lock."
+            _lock_open=1
+            flock -w 60 9 || {
+                exec 9>&-
+                die "Timed out waiting for lifecycle lock."
+            }
         fi
     fi
+
+    _rc=0
     case "$_action" in
-        start) start_pg ;;
-        stop) stop_pg ;;
-        *) exit 1 ;;
+        start) start_pg || _rc=$? ;;
+        stop) stop_pg || _rc=$? ;;
+        restart)
+            stop_pg || _rc=$?
+            if [ "$_rc" -eq 0 ]; then
+                start_pg || _rc=$?
+            fi
+            ;;
+        *) _rc=1 ;;
     esac
+
+    if [ "$_lock_open" -eq 1 ]; then
+        exec 9>&-
+    fi
+    return "$_rc"
 }
 
 case "${1:-}" in
@@ -122,11 +142,14 @@ case "${1:-}" in
     stop)
         run_locked stop
         ;;
+    restart)
+        run_locked restart
+        ;;
     status)
         status_pg
         ;;
     *)
-        log_msg "Usage: $0 {start|stop|status}"
+        log_msg "Usage: $0 {start|stop|restart|status}"
         exit 1
         ;;
 esac
